@@ -1,0 +1,23 @@
+const MODULE_NAME = 'roles';
+const ROUTE_PREFIX = '/roles';
+
+const SYSTEM_ROLE_CODES = {
+  ADMIN: 'ADMIN',
+  HR: 'HR',
+  MANAGER: 'MANAGER',
+  EMPLOYEE: 'EMPLOYEE',
+};
+
+const SORTABLE_FIELDS = ['name', 'code', 'createdAt', 'updatedAt'];
+const SORT_ORDERS = ['asc', 'desc'];
+
+const ROLE_CODE_REGEX = /^[A-Z][A-Z0-9_]{1,49}$/;
+
+module.exports = {
+  MODULE_NAME,
+  ROUTE_PREFIX,
+  SYSTEM_ROLE_CODES,
+  SORTABLE_FIELDS,
+  SORT_ORDERS,
+  ROLE_CODE_REGEX,
+};

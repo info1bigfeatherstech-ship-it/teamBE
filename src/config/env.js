@@ -1,0 +1,72 @@
+const dotenv = require('dotenv');
+
+dotenv.config({ quiet: true });
+
+function toBoolean(value, fallback = false) {
+  if (value === undefined || value === null || value === '') {
+    return fallback;
+  }
+
+  return ['true', '1', 'yes', 'on'].includes(String(value).toLowerCase());
+}
+
+function toNumber(value, fallback) {
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : fallback;
+}
+
+function readEnv() {
+  const nodeEnv = process.env.NODE_ENV || 'development';
+  const isProduction = nodeEnv === 'production';
+
+  const required = ['DATABASE_URL', 'JWT_ACCESS_SECRET', 'JWT_REFRESH_SECRET', 'COOKIE_SECRET'];
+
+  if (isProduction) {
+    const missing = required.filter((key) => !process.env[key]);
+    if (missing.length > 0) {
+      throw new Error(`Missing required environment variables: ${missing.join(', ')}`);
+    }
+  }
+
+  return {
+    nodeEnv,
+    isProduction,
+    isDevelopment: nodeEnv === 'development',
+    appName: process.env.APP_NAME || 'Team Centro',
+    port: toNumber(process.env.PORT, 4000),
+    apiPrefix: process.env.API_PREFIX || '/api/v1',
+    trustProxy: toBoolean(process.env.TRUST_PROXY, isProduction),
+    databaseUrl: process.env.DATABASE_URL || '',
+    corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
+    cookieSecret: process.env.COOKIE_SECRET || 'dev-cookie-secret',
+    logLevel: process.env.LOG_LEVEL || (isProduction ? 'info' : 'debug'),
+    jwt: {
+      accessSecret: process.env.JWT_ACCESS_SECRET || 'dev-access-secret',
+      refreshSecret: process.env.JWT_REFRESH_SECRET || 'dev-refresh-secret',
+      accessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN || '15m',
+      refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
+    },
+    redis: {
+      enabled: toBoolean(process.env.REDIS_ENABLED, true),
+      required: toBoolean(process.env.REDIS_REQUIRED, isProduction),
+      url: process.env.REDIS_URL || 'redis://127.0.0.1:6379',
+      keyPrefix: process.env.REDIS_KEY_PREFIX || 'teamcentro:',
+    },
+    rateLimit: {
+      windowMs: toNumber(process.env.RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000),
+      max: toNumber(process.env.RATE_LIMIT_MAX, 300),
+      authMax: toNumber(process.env.RATE_LIMIT_AUTH_MAX, 20),
+    },
+    upload: {
+      dir: process.env.UPLOAD_DIR || 'uploads',
+      maxFileSizeMb: toNumber(process.env.UPLOAD_MAX_FILE_SIZE_MB, 5),
+      maxFiles: toNumber(process.env.UPLOAD_MAX_FILES, 5),
+    },
+    bodyLimit: process.env.BODY_LIMIT || '1mb',
+    shutdownTimeoutMs: toNumber(process.env.SHUTDOWN_TIMEOUT_MS, 10000),
+  };
+}
+
+const env = readEnv();
+
+module.exports = env;

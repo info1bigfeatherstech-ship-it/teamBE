@@ -1,0 +1,89 @@
+require('dotenv').config({ quiet: true });
+
+const bcrypt = require('bcrypt');
+const { PrismaPg } = require('@prisma/adapter-pg');
+const { PrismaClient } = require('../../src/generated/prisma');
+
+const SYSTEM_ROLES = [
+  {
+    name: 'Administrator',
+    code: 'ADMIN',
+    description: 'Full system access',
+  },
+  {
+    name: 'Human Resources',
+    code: 'HR',
+    description: 'HR operations, employees, and attendance',
+  },
+  {
+    name: 'Manager',
+    code: 'MANAGER',
+    description: 'Team approvals and reporting',
+  },
+  {
+    name: 'Employee',
+    code: 'EMPLOYEE',
+    description: 'Self-service access',
+  },
+];
+
+async function main() {
+  if (!process.env.DATABASE_URL) {
+    throw new Error('DATABASE_URL is required to seed the database');
+  }
+
+  const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
+  const prisma = new PrismaClient({ adapter });
+
+  try {
+    for (const role of SYSTEM_ROLES) {
+      await prisma.role.upsert({
+        where: { code: role.code },
+        update: {
+          name: role.name,
+          description: role.description,
+          isSystem: true,
+          isActive: true,
+        },
+        create: {
+          ...role,
+          isSystem: true,
+          isActive: true,
+        },
+      });
+    }
+
+    const adminRole = await prisma.role.findUnique({ where: { code: 'ADMIN' } });
+    const adminEmail = (process.env.ADMIN_EMAIL || 'admin@teamcentro.local').toLowerCase();
+    const adminPassword = process.env.ADMIN_PASSWORD || 'Admin@12345';
+    const passwordHash = await bcrypt.hash(adminPassword, 12);
+
+    await prisma.user.upsert({
+      where: { email: adminEmail },
+      update: {
+        firstName: 'System',
+        lastName: 'Admin',
+        roleId: adminRole.id,
+        isActive: true,
+      },
+      create: {
+        email: adminEmail,
+        passwordHash,
+        firstName: 'System',
+        lastName: 'Admin',
+        roleId: adminRole.id,
+        isActive: true,
+      },
+    });
+
+    console.log(`Seeded ${SYSTEM_ROLES.length} system roles`);
+    console.log(`Seeded admin user ${adminEmail}`);
+  } finally {
+    await prisma.$disconnect();
+  }
+}
+
+main().catch((error) => {
+  console.error(error);
+  process.exit(1);
+});

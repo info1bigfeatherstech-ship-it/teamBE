@@ -1,0 +1,32 @@
+const { ConflictError, NotFoundError, AppError } = require('./AppError');
+const { HTTP_STATUS } = require('../constants/http.constants');
+const { ERROR_CODES } = require('./error-codes');
+
+function mapPrismaError(error, fallbackMessage = 'Database request failed') {
+  if (!error || typeof error !== 'object') {
+    return error;
+  }
+
+  if (error.code === 'P2002') {
+    const target = Array.isArray(error.meta?.target) ? error.meta.target.join(', ') : 'field';
+    return new ConflictError(`Duplicate value for ${target}`, { target: error.meta?.target || null });
+  }
+
+  if (error.code === 'P2025') {
+    return new NotFoundError('Resource not found');
+  }
+
+  if (error.code === 'P2003') {
+    return new AppError('Related resource constraint failed', HTTP_STATUS.CONFLICT, null, ERROR_CODES.CONFLICT);
+  }
+
+  if (typeof error.code === 'string' && error.code.startsWith('P')) {
+    return new AppError(fallbackMessage, HTTP_STATUS.INTERNAL_SERVER_ERROR, null, ERROR_CODES.INTERNAL_ERROR);
+  }
+
+  return error;
+}
+
+module.exports = {
+  mapPrismaError,
+};

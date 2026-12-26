@@ -1,0 +1,13 @@
+const MODULE_NAME = 'auth';
+const ROUTE_PREFIX = '/auth';
+const REFRESH_COOKIE_NAME = 'refreshToken';
+const MAX_FAILED_LOGIN_ATTEMPTS = 5;
+const LOCK_TIME_MINUTES = 15;
+
+module.exports = {
+  MODULE_NAME,
+  ROUTE_PREFIX,
+  REFRESH_COOKIE_NAME,
+  MAX_FAILED_LOGIN_ATTEMPTS,
+  LOCK_TIME_MINUTES,
+};
