@@ -2,6 +2,8 @@ const { ConflictError, NotFoundError, AppError } = require('./AppError');
 const { HTTP_STATUS } = require('../constants/http.constants');
 const { ERROR_CODES } = require('./error-codes');
 
+const PRISMA_ERROR_CODE_REGEX = /^P\d{4}$/;
+
 function mapPrismaError(error, fallbackMessage = 'Database request failed') {
   if (!error || typeof error !== 'object') {
     return error;
@@ -20,7 +22,7 @@ function mapPrismaError(error, fallbackMessage = 'Database request failed') {
     return new AppError('Related resource constraint failed', HTTP_STATUS.CONFLICT, null, ERROR_CODES.CONFLICT);
   }
 
-  if (typeof error.code === 'string' && error.code.startsWith('P')) {
+  if (typeof error.code === 'string' && PRISMA_ERROR_CODE_REGEX.test(error.code)) {
     return new AppError(fallbackMessage, HTTP_STATUS.INTERNAL_SERVER_ERROR, null, ERROR_CODES.INTERNAL_ERROR);
   }
 

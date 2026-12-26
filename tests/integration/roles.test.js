@@ -69,6 +69,46 @@ describe('Roles API', () => {
 
     assert.equal(response.status, 422);
     assert.equal(response.body.code, 'VALIDATION_ERROR');
+    assert.deepEqual(response.body.details, {
+      formErrors: [],
+      fieldErrors: {
+        name: ['Name must be at least 2 characters'],
+        code: ['Role code must start with a letter and contain only A-Z, 0-9, and underscore'],
+      },
+    });
+  });
+
+  it('reports each missing required field when no body is sent', async () => {
+    const response = await request(app).post('/api/v1/roles').set(authHeader(accessToken));
+
+    assert.equal(response.status, 422);
+    assert.deepEqual(response.body.details.fieldErrors, {
+      name: ['This field is required'],
+      code: ['This field is required'],
+    });
+  });
+
+  it('reports params, query, and form-level errors', async () => {
+    const badId = await request(app).get('/api/v1/roles/not-a-uuid').set(authHeader(accessToken));
+    assert.equal(badId.status, 422);
+    assert.deepEqual(badId.body.details.fieldErrors, { id: ['Role id must be a valid UUID'] });
+
+    const badQuery = await request(app)
+      .get('/api/v1/roles')
+      .set(authHeader(accessToken))
+      .query({ pageSize: 500 });
+    assert.equal(badQuery.status, 422);
+    assert.deepEqual(Object.keys(badQuery.body.details.fieldErrors), ['pageSize']);
+
+    const emptyPatch = await request(app)
+      .patch('/api/v1/roles/11111111-1111-4111-8111-111111111111')
+      .set(authHeader(accessToken))
+      .send({});
+    assert.equal(emptyPatch.status, 422);
+    assert.deepEqual(emptyPatch.body.details, {
+      formErrors: ['At least one field is required to update a role'],
+      fieldErrors: {},
+    });
   });
 
   it('rejects duplicate role code', async () => {

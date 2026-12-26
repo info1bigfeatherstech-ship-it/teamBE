@@ -3,6 +3,7 @@ const ROUTE_PREFIX = '/auth';
 const REFRESH_COOKIE_NAME = 'refreshToken';
 const MAX_FAILED_LOGIN_ATTEMPTS = 5;
 const LOCK_TIME_MINUTES = 15;
+const REFRESH_REUSE_GRACE_MS = 10 * 1000;
 
 module.exports = {
   MODULE_NAME,
@@ -10,4 +11,5 @@ module.exports = {
   REFRESH_COOKIE_NAME,
   MAX_FAILED_LOGIN_ATTEMPTS,
   LOCK_TIME_MINUTES,
+  REFRESH_REUSE_GRACE_MS,
 };

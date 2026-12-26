@@ -3,6 +3,7 @@ const authView = require('../views/auth.view');
 const authConstants = require('../constants/auth.constants');
 const asyncHandler = require('../../../common/utils/async-handler');
 const { success } = require('../../../common/utils/api-response');
+const { getBearerToken } = require('../../../common/middleware/auth.middleware');
 
 class AuthController {
   getRequestMeta(req) {
@@ -12,15 +13,15 @@ class AuthController {
     };
   }
 
-  attachRefreshCookie(res, refreshToken) {
-    res.cookie(authConstants.REFRESH_COOKIE_NAME, refreshToken, authService.getCookieOptions());
+  attachRefreshCookie(res, session) {
+    res.cookie(authConstants.REFRESH_COOKIE_NAME, session.refreshToken, {
+      ...authService.getCookieOptions(),
+      expires: session.refreshTokenExpiresAt,
+    });
   }
 
   clearRefreshCookie(res) {
-    res.clearCookie(authConstants.REFRESH_COOKIE_NAME, {
-      ...authService.getCookieOptions(),
-      expires: new Date(0),
-    });
+    res.clearCookie(authConstants.REFRESH_COOKIE_NAME, authService.getCookieOptions());
   }
 
   getRefreshToken(req) {
@@ -29,7 +30,7 @@ class AuthController {
 
   login = asyncHandler(async (req, res) => {
     const session = await authService.login(req.validated.body, this.getRequestMeta(req));
-    this.attachRefreshCookie(res, session.refreshToken);
+    this.attachRefreshCookie(res, session);
 
     return success(res, {
       message: 'Login successful',
@@ -39,7 +40,7 @@ class AuthController {
 
   refresh = asyncHandler(async (req, res) => {
     const session = await authService.refresh(this.getRefreshToken(req), this.getRequestMeta(req));
-    this.attachRefreshCookie(res, session.refreshToken);
+    this.attachRefreshCookie(res, session);
 
     return success(res, {
       message: 'Token refreshed successfully',
@@ -48,7 +49,10 @@ class AuthController {
   });
 
   logout = asyncHandler(async (req, res) => {
-    await authService.logout(this.getRefreshToken(req));
+    await authService.logout({
+      refreshToken: this.getRefreshToken(req),
+      accessToken: getBearerToken(req),
+    });
     this.clearRefreshCookie(res);
 
     return success(res, {

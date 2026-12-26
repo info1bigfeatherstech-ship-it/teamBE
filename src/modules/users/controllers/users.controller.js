@@ -39,6 +39,18 @@ class UsersController {
     });
   });
 
+  resetPassword = asyncHandler(async (req, res) => {
+    const user = await usersService.resetPassword(
+      req.validated.params.id,
+      req.validated.body,
+      req.user
+    );
+    return success(res, {
+      message: 'Password reset successfully. The user must change it at next login.',
+      data: usersView.one(user),
+    });
+  });
+
   deactivate = asyncHandler(async (req, res) => {
     const user = await usersService.deactivateUser(req.validated.params.id, req.user);
     return success(res, {

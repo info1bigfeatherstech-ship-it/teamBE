@@ -1,6 +1,9 @@
 const usersModel = require('../models/users.model');
 const rolesModel = require('../../roles/models/roles.model');
+const env = require('../../../config/env');
+const logger = require('../../../config/logger');
 const { hashPassword } = require('../../../common/security/password');
+const { SESSION_END_REASONS } = require('../../../common/security/session');
 const {
   NotFoundError,
   ConflictError,
@@ -10,6 +13,15 @@ const { getPagination, getPaginationMeta } = require('../../../common/utils/pagi
 const { SYSTEM_ROLE_CODES } = require('../../roles/constants/roles.constants');
 
 class UsersService {
+  /** A password chosen by an admin is temporary: it expires and must be replaced at login. */
+  async buildTemporaryPassword(plainPassword) {
+    return {
+      passwordHash: await hashPassword(plainPassword),
+      mustChangePassword: true,
+      temporaryPasswordExpiresAt: new Date(Date.now() + env.auth.temporaryPasswordLifetimeMs),
+    };
+  }
+
   async assertAssignableRole(roleId) {
     const role = await rolesModel.findById(roleId);
 
@@ -35,7 +47,7 @@ class UsersService {
 
     return usersModel.create({
       email: payload.email,
-      passwordHash: await hashPassword(payload.password),
+      ...(await this.buildTemporaryPassword(payload.password)),
       firstName: payload.firstName,
       lastName: payload.lastName,
       roleId: payload.roleId,
@@ -102,19 +114,55 @@ class UsersService {
 
     if (payload.roleId) {
       await this.assertAssignableRole(payload.roleId);
+
+      if (payload.roleId !== user.roleId) {
+        await this.assertNotLastAdmin(user, 'The role of the last active admin cannot be changed');
+      }
     }
 
-    if (payload.isActive === false) {
+    const isDeactivating = payload.isActive === false && user.isActive;
+
+    if (isDeactivating) {
       await this.assertCanDeactivate(user, actor);
     }
 
-    return usersModel.updateById(id, {
+    const changes = {
       ...(payload.email !== undefined ? { email: payload.email } : {}),
       ...(payload.firstName !== undefined ? { firstName: payload.firstName } : {}),
       ...(payload.lastName !== undefined ? { lastName: payload.lastName } : {}),
       ...(payload.roleId !== undefined ? { roleId: payload.roleId } : {}),
       ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
-    });
+    };
+
+    return isDeactivating
+      ? usersModel.updateByIdAndEndSessions(id, changes, SESSION_END_REASONS.USER_DEACTIVATED)
+      : usersModel.updateById(id, changes);
+  }
+
+  async resetPassword(id, { temporaryPassword }, actor) {
+    if (actor.id === id) {
+      throw new ForbiddenError('Use change password to update your own password');
+    }
+
+    const user = await this.getUserById(id);
+
+    if (!user.isActive) {
+      throw new ConflictError('Activate the user before resetting the password');
+    }
+
+    const updated = await usersModel.updateByIdAndEndSessions(
+      id,
+      {
+        ...(await this.buildTemporaryPassword(temporaryPassword)),
+        passwordChangedAt: new Date(),
+        failedLoginAttempts: 0,
+        lockedUntil: null,
+      },
+      SESSION_END_REASONS.PASSWORD_RESET
+    );
+
+    logger.info('Password reset by admin', { userId: id, actorId: actor.id });
+    return updated;
   }
 
   async deactivateUser(id, actor) {
@@ -125,7 +173,11 @@ class UsersService {
     }
 
     await this.assertCanDeactivate(user, actor);
-    return usersModel.updateById(id, { isActive: false });
+    return usersModel.updateByIdAndEndSessions(
+      id,
+      { isActive: false },
+      SESSION_END_REASONS.USER_DEACTIVATED
+    );
   }
 
   async assertCanDeactivate(user, actor) {
@@ -133,11 +185,18 @@ class UsersService {
       throw new ForbiddenError('You cannot deactivate your own account');
     }
 
-    if (user.role?.code === SYSTEM_ROLE_CODES.ADMIN) {
-      const activeAdmins = await usersModel.countActiveAdmins(user.roleId);
-      if (activeAdmins <= 1) {
-        throw new ForbiddenError('The last active admin cannot be deactivated');
-      }
+    await this.assertNotLastAdmin(user, 'The last active admin cannot be deactivated');
+  }
+
+  async assertNotLastAdmin(user, message) {
+    if (!user.isActive || user.role?.code !== SYSTEM_ROLE_CODES.ADMIN) {
+      return;
+    }
+
+    const activeAdmins = await usersModel.countActiveAdmins(user.roleId);
+
+    if (activeAdmins <= 1) {
+      throw new ForbiddenError(message);
     }
   }
 }

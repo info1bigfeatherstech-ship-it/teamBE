@@ -10,6 +10,7 @@ function one(user) {
     lastName: user.lastName,
     fullName: `${user.firstName} ${user.lastName}`.trim(),
     isActive: user.isActive,
+    mustChangePassword: user.mustChangePassword,
     lastLoginAt: user.lastLoginAt,
     createdAt: user.createdAt,
     updatedAt: user.updatedAt,

@@ -119,9 +119,24 @@ Roles routes require a Bearer access token. `ADMIN` and `HR` can read roles. Onl
 |---|---|---|
 | POST | `/auth/login` | Login: access token in JSON, refresh token in `httpOnly` cookie |
 | POST | `/auth/refresh` | Rotate refresh token (read from cookie, no body) |
-| POST | `/auth/logout` | Revoke refresh token |
+| POST | `/auth/logout` | End this login (its access token stops working immediately) |
 | GET | `/auth/me` | Current user |
-| POST | `/auth/change-password` | Change password |
+| POST | `/auth/change-password` | Change password and log out every device |
+
+Every login is a row in `user_sessions`. Access tokens carry the session id and it is checked on every request, so logout, password changes, resets, and deactivation apply at once. Refreshing cannot extend a login beyond `SESSION_MAX_LIFETIME`.
+
+Passwords set by an admin are temporary. They expire after `TEMPORARY_PASSWORD_EXPIRES_IN`, and until the user replaces theirs only `/auth/me`, `/auth/change-password`, `/auth/refresh`, and `/auth/logout` work.
+
+Codes a client should handle:
+
+| Status | `code` | Client action |
+|---|---|---|
+| 401 | `UNAUTHORIZED` | Call `/auth/refresh` once; if that is also 401, show login |
+| 403 | `PASSWORD_CHANGE_REQUIRED` | Open the change password screen |
+| 403 | `TEMPORARY_PASSWORD_EXPIRED` | Tell the user to ask an admin for a reset |
+| 409 | `REFRESH_TOKEN_ROTATED` | Another tab refreshed first; retry `/auth/refresh` |
+
+Socket.IO needs the same access token: `io(url, { auth: { token: accessToken } })`.
 
 Default seeded admin:
 
@@ -140,7 +155,40 @@ All `/users` routes require `ADMIN`.
 | GET | `/users` | List users |
 | GET | `/users/:id` | Get user by id |
 | PATCH | `/users/:id` | Update user |
+| POST | `/users/:id/reset-password` | Set a temporary password and log the user out everywhere |
 | DELETE | `/users/:id` | Deactivate user |
+
+## Departments APIs
+
+`ADMIN` and `HR` can read and write. `MANAGER` can only read.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/organization/departments` | Create department |
+| GET | `/organization/departments` | List departments (`page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder`) |
+| GET | `/organization/departments/:id` | Get department by id |
+| PATCH | `/organization/departments/:id` | Update or reactivate department |
+| DELETE | `/organization/departments/:id` | Deactivate department |
+
+`code` is unique, and `name` is unique ignoring case.
+
+## Validation errors
+
+Invalid input returns `422`. `fieldErrors` keys match the input names; errors about the whole request go to `formErrors`.
+
+```json
+{
+  "success": false,
+  "message": "Validation failed",
+  "code": "VALIDATION_ERROR",
+  "details": {
+    "formErrors": [],
+    "fieldErrors": {
+      "name": ["Name must be at least 2 characters"]
+    }
+  }
+}
+```
 
 ## Setup
 

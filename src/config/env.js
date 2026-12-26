@@ -15,6 +15,13 @@ function toNumber(value, fallback) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+const DURATION_UNITS_MS = { s: 1000, m: 60 * 1000, h: 60 * 60 * 1000, d: 24 * 60 * 60 * 1000 };
+
+function toDurationMs(value, fallback) {
+  const [, amount, unit] = /^(\d+)([smhd])$/.exec(value || '') || /^(\d+)([smhd])$/.exec(fallback);
+  return Number(amount) * DURATION_UNITS_MS[unit];
+}
+
 function readEnv() {
   const nodeEnv = process.env.NODE_ENV || 'development';
   const isProduction = nodeEnv === 'production';
@@ -44,7 +51,11 @@ function readEnv() {
       accessSecret: process.env.JWT_ACCESS_SECRET || 'dev-access-secret',
       refreshSecret: process.env.JWT_REFRESH_SECRET || 'dev-refresh-secret',
       accessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN || '15m',
-      refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
+      refreshExpiresInMs: toDurationMs(process.env.JWT_REFRESH_EXPIRES_IN, '7d'),
+    },
+    auth: {
+      sessionMaxLifetimeMs: toDurationMs(process.env.SESSION_MAX_LIFETIME, '30d'),
+      temporaryPasswordLifetimeMs: toDurationMs(process.env.TEMPORARY_PASSWORD_EXPIRES_IN, '7d'),
     },
     redis: {
       enabled: toBoolean(process.env.REDIS_ENABLED, true),

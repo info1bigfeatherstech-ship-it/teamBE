@@ -19,10 +19,11 @@ function createStore(prefix) {
   });
 }
 
-function createLimiter({ windowMs, max, prefix, message }) {
+function createLimiter({ windowMs, max, prefix, message, skipSuccessfulRequests = false }) {
   return rateLimit({
     windowMs,
     max,
+    skipSuccessfulRequests,
     standardHeaders: true,
     legacyHeaders: false,
     store: createStore(prefix),
@@ -50,6 +51,8 @@ function createAuthRateLimiter() {
     windowMs: env.rateLimit.windowMs,
     max: env.rateLimit.authMax,
     prefix: 'rl:auth:',
+    // A whole office shares one IP, so only failed attempts count towards the limit.
+    skipSuccessfulRequests: true,
     message: 'Too many authentication attempts. Please try again later.',
   });
 }

@@ -1,5 +1,6 @@
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
+const { revokeUserSessions } = require('../../../common/security/session');
 
 const userInclude = {
   role: true,
@@ -62,6 +63,19 @@ class UsersModel {
         where: { id },
         data,
         include: userInclude,
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to update user');
+    }
+  }
+
+  /** Applies a change that must also log the user out everywhere, as one unit. */
+  async updateByIdAndEndSessions(id, data, reason) {
+    try {
+      return await this.db.$transaction(async (tx) => {
+        const user = await tx.user.update({ where: { id }, data, include: userInclude });
+        await revokeUserSessions(tx, id, reason);
+        return user;
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to update user');

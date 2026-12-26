@@ -67,7 +67,7 @@ describe('Auth API', () => {
     assert.equal(response.body.data.email, adminEmail);
   });
 
-  it('refreshes tokens and rejects reused refresh token', async () => {
+  it('rotates the refresh token and refuses the old one', async () => {
     const login = await request(app).post('/api/v1/auth/login').send({
       email: adminEmail,
       password: adminPassword,
@@ -84,7 +84,8 @@ describe('Auth API', () => {
 
     const reused = await request(app).post('/api/v1/auth/refresh').set('Cookie', loginCookie);
 
-    assert.equal(reused.status, 401);
+    assert.equal(reused.status, 409);
+    assert.equal(reused.body.code, 'REFRESH_TOKEN_ROTATED');
   });
 
   it('ignores a refresh token sent in the body', async () => {

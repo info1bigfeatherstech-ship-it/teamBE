@@ -1,18 +1,35 @@
+const crypto = require('crypto');
 const authModel = require('../models/auth.model');
 const authConstants = require('../constants/auth.constants');
 const env = require('../../../config/env');
-const { comparePassword, hashPassword } = require('../../../common/security/password');
+const logger = require('../../../config/logger');
+const {
+  comparePassword,
+  hashPassword,
+  simulatePasswordCheck,
+} = require('../../../common/security/password');
 const {
   hashToken,
   generateRefreshToken,
   signAccessToken,
-  getRefreshExpiryDate,
+  verifyAccessToken,
 } = require('../../../common/security/token');
+const { SESSION_END_REASONS, isSessionActive } = require('../../../common/security/session');
 const {
+  AppError,
   UnauthorizedError,
   ForbiddenError,
+  ConflictError,
   ValidationError,
 } = require('../../../common/errors/AppError');
+const { ERROR_CODES } = require('../../../common/errors/error-codes');
+const { HTTP_STATUS } = require('../../../common/constants/http.constants');
+
+const MAX_USER_AGENT_LENGTH = 255;
+
+function fieldError(field, message) {
+  return new ValidationError(message, { formErrors: [], fieldErrors: { [field]: [message] } });
+}
 
 class AuthService {
   getCookieOptions() {
@@ -21,56 +38,72 @@ class AuthService {
       secure: env.isProduction,
       sameSite: 'lax',
       signed: false,
-      path: '/api/v1/auth',
-      expires: getRefreshExpiryDate(),
+      path: `${env.apiPrefix}${authConstants.ROUTE_PREFIX}`,
     };
   }
 
-  async issueSession(user, meta = {}) {
-    const accessToken = signAccessToken(user);
+  buildRefreshToken(meta, sessionExpiresAt) {
     const refreshToken = generateRefreshToken();
-
-    await authModel.createRefreshToken({
-      userId: user.id,
-      tokenHash: hashToken(refreshToken),
-      expiresAt: getRefreshExpiryDate(),
-      createdByIp: meta.ip || null,
-      userAgent: meta.userAgent || null,
-    });
+    const slidingExpiry = Date.now() + env.jwt.refreshExpiresInMs;
 
     return {
-      accessToken,
       refreshToken,
+      record: {
+        id: crypto.randomUUID(),
+        tokenHash: hashToken(refreshToken),
+        // Refreshing extends a login only up to the session's fixed end.
+        expiresAt: new Date(Math.min(slidingExpiry, sessionExpiresAt.getTime())),
+        ...this.buildClientInfo(meta),
+      },
+    };
+  }
+
+  buildClientInfo(meta) {
+    return {
+      createdByIp: meta.ip || null,
+      userAgent: meta.userAgent?.slice(0, MAX_USER_AGENT_LENGTH) || null,
+    };
+  }
+
+  buildSessionPayload({ user, sessionId, refreshToken, refreshTokenExpiresAt }) {
+    return {
+      accessToken: signAccessToken(user, sessionId),
+      refreshToken,
+      refreshTokenExpiresAt,
       expiresIn: env.jwt.accessExpiresIn,
       user,
     };
+  }
+
+  assertNotLocked(user) {
+    if (user.lockedUntil && user.lockedUntil > new Date()) {
+      throw new ForbiddenError('Account is temporarily locked. Try again later.');
+    }
+  }
+
+  async registerFailedAttempt(user) {
+    const { locked } = await authModel.registerFailedAttempt(user.id, {
+      maxAttempts: authConstants.MAX_FAILED_LOGIN_ATTEMPTS,
+      lockedUntil: new Date(Date.now() + authConstants.LOCK_TIME_MINUTES * 60 * 1000),
+    });
+
+    if (locked) {
+      logger.warn('Account locked after repeated wrong passwords', { userId: user.id });
+    }
   }
 
   async login({ email, password }, meta = {}) {
     const user = await authModel.findUserByEmail(email);
 
     if (!user) {
+      await simulatePasswordCheck(password);
       throw new UnauthorizedError('Invalid email or password');
     }
 
-    if (user.lockedUntil && user.lockedUntil > new Date()) {
-      throw new ForbiddenError('Account is temporarily locked. Try again later.');
-    }
+    this.assertNotLocked(user);
 
-    const passwordMatched = await comparePassword(password, user.passwordHash);
-
-    if (!passwordMatched) {
-      const attempts = user.failedLoginAttempts + 1;
-      const lockData = {
-        failedLoginAttempts: attempts,
-      };
-
-      if (attempts >= authConstants.MAX_FAILED_LOGIN_ATTEMPTS) {
-        lockData.lockedUntil = new Date(Date.now() + authConstants.LOCK_TIME_MINUTES * 60 * 1000);
-        lockData.failedLoginAttempts = 0;
-      }
-
-      await authModel.updateUser(user.id, lockData);
+    if (!(await comparePassword(password, user.passwordHash))) {
+      await this.registerFailedAttempt(user);
       throw new UnauthorizedError('Invalid email or password');
     }
 
@@ -82,60 +115,143 @@ class AuthService {
       throw new ForbiddenError('Assigned role is inactive');
     }
 
-    const updatedUser = await authModel.updateUser(user.id, {
-      failedLoginAttempts: 0,
-      lockedUntil: null,
-      lastLoginAt: new Date(),
+    if (
+      user.mustChangePassword &&
+      user.temporaryPasswordExpiresAt &&
+      user.temporaryPasswordExpiresAt <= new Date()
+    ) {
+      throw new AppError(
+        'Temporary password has expired. Ask an administrator to reset it.',
+        HTTP_STATUS.FORBIDDEN,
+        null,
+        ERROR_CODES.TEMPORARY_PASSWORD_EXPIRED
+      );
+    }
+
+    const expiresAt = new Date(Date.now() + env.auth.sessionMaxLifetimeMs);
+    const { refreshToken, record } = this.buildRefreshToken(meta, expiresAt);
+    const session = await authModel.openSession({
+      userId: user.id,
+      verifiedPasswordHash: user.passwordHash,
+      session: { expiresAt, ...this.buildClientInfo(meta) },
+      refreshToken: record,
     });
 
-    return this.issueSession(updatedUser, meta);
+    if (!session) {
+      throw new UnauthorizedError('Invalid email or password');
+    }
+
+    return this.buildSessionPayload({
+      user: session.user,
+      sessionId: session.id,
+      refreshToken,
+      refreshTokenExpiresAt: record.expiresAt,
+    });
   }
 
-  async refresh(refreshToken, meta = {}) {
-    if (!refreshToken) {
+  async refresh(currentToken, meta = {}) {
+    if (!currentToken) {
       throw new UnauthorizedError('Refresh token is required');
     }
 
-    const stored = await authModel.findRefreshTokenByHash(hashToken(refreshToken));
+    const stored = await authModel.findRefreshTokenByHash(hashToken(currentToken));
 
     if (!stored) {
       throw new UnauthorizedError('Invalid refresh token');
     }
 
+    const { session } = stored;
+
+    if (!isSessionActive(session)) {
+      throw new UnauthorizedError('Session has ended. Please login again.');
+    }
+
     if (stored.revokedAt) {
-      await authModel.revokeAllUserRefreshTokens(stored.userId);
-      throw new UnauthorizedError('Refresh token reuse detected. Please login again.');
+      await this.handleRotatedToken(stored);
     }
 
     if (stored.expiresAt <= new Date()) {
-      await authModel.updateRefreshToken(stored.id, { revokedAt: new Date() });
       throw new UnauthorizedError('Refresh token expired');
     }
 
-    if (!stored.user?.isActive) {
+    const { user } = session;
+
+    if (!user.isActive) {
       throw new ForbiddenError('Account is inactive');
     }
 
-    const session = await this.issueSession(stored.user, meta);
-    const newStored = await authModel.findRefreshTokenByHash(hashToken(session.refreshToken));
-
-    await authModel.updateRefreshToken(stored.id, {
-      revokedAt: new Date(),
-      replacedByTokenId: newStored?.id || null,
-    });
-
-    return session;
-  }
-
-  async logout(refreshToken) {
-    if (!refreshToken) {
-      return;
+    if (!user.role?.isActive) {
+      throw new ForbiddenError('Assigned role is inactive');
     }
 
-    const stored = await authModel.findRefreshTokenByHash(hashToken(refreshToken));
+    const { refreshToken, record } = this.buildRefreshToken(meta, session.expiresAt);
+    const rotated = await authModel.rotateRefreshToken(stored.id, {
+      ...record,
+      userId: user.id,
+      sessionId: session.id,
+    });
 
-    if (stored && !stored.revokedAt) {
-      await authModel.updateRefreshToken(stored.id, { revokedAt: new Date() });
+    if (!rotated) {
+      throw this.alreadyRotatedError();
+    }
+
+    return this.buildSessionPayload({
+      user,
+      sessionId: session.id,
+      refreshToken,
+      refreshTokenExpiresAt: record.expiresAt,
+    });
+  }
+
+  /**
+   * Two tabs refreshing together is normal, so a token reused within seconds is only
+   * refused. Later reuse means the token was copied, and that login is ended.
+   */
+  async handleRotatedToken(stored) {
+    const rotatedAgoMs = Date.now() - stored.revokedAt.getTime();
+
+    if (rotatedAgoMs <= authConstants.REFRESH_REUSE_GRACE_MS) {
+      throw this.alreadyRotatedError();
+    }
+
+    await authModel.revokeSession(stored.sessionId, SESSION_END_REASONS.TOKEN_REUSE);
+    logger.warn('Refresh token reuse detected, session ended', {
+      userId: stored.userId,
+      sessionId: stored.sessionId,
+    });
+    throw new UnauthorizedError('Refresh token reuse detected. Please login again.');
+  }
+
+  alreadyRotatedError() {
+    return new AppError(
+      'Token was already refreshed by another request. Try again.',
+      HTTP_STATUS.CONFLICT,
+      null,
+      ERROR_CODES.REFRESH_TOKEN_ROTATED
+    );
+  }
+
+  /** Accepts either token so a client that lost one of them can still log out. */
+  async logout({ refreshToken, accessToken }) {
+    const sessionIds = new Set();
+
+    if (refreshToken) {
+      const stored = await authModel.findRefreshTokenByHash(hashToken(refreshToken));
+      if (stored) {
+        sessionIds.add(stored.sessionId);
+      }
+    }
+
+    if (accessToken) {
+      try {
+        sessionIds.add(verifyAccessToken(accessToken).sid);
+      } catch {
+        // An expired or invalid access token cannot be used anyway.
+      }
+    }
+
+    for (const sessionId of sessionIds) {
+      await authModel.revokeSession(sessionId, SESSION_END_REASONS.LOGOUT);
     }
   }
 
@@ -156,22 +272,25 @@ class AuthService {
       throw new UnauthorizedError('Invalid or inactive account');
     }
 
-    const matched = await comparePassword(currentPassword, user.passwordHash);
+    this.assertNotLocked(user);
 
-    if (!matched) {
-      throw new UnauthorizedError('Current password is incorrect');
+    if (!(await comparePassword(currentPassword, user.passwordHash))) {
+      await this.registerFailedAttempt(user);
+      // Not 401: clients treat that as an expired token and would retry the request.
+      throw fieldError('currentPassword', 'Current password is incorrect');
     }
 
-    if (currentPassword === newPassword) {
-      throw new ValidationError('New password must be different from current password');
-    }
-
-    await authModel.updateUser(userId, {
+    const changed = await authModel.replacePassword(userId, {
+      verifiedPasswordHash: user.passwordHash,
       passwordHash: await hashPassword(newPassword),
-      passwordChangedAt: new Date(),
+      reason: SESSION_END_REASONS.PASSWORD_CHANGED,
     });
 
-    await authModel.revokeAllUserRefreshTokens(userId);
+    if (!changed) {
+      throw new ConflictError('Password was changed by another request. Please login again.');
+    }
+
+    logger.info('Password changed', { userId });
   }
 }
 

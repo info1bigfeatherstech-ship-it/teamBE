@@ -71,7 +71,11 @@ function createApp() {
     apiRouter.use(path, router);
   });
 
-  app.use(`${env.apiPrefix}/auth`, createAuthRateLimiter());
+  // Only endpoints that check a password; expired tokens on the others must not block logins.
+  app.use(
+    [`${env.apiPrefix}/auth/login`, `${env.apiPrefix}/auth/change-password`],
+    createAuthRateLimiter()
+  );
   app.use(env.apiPrefix, apiRouter);
   app.use(notFoundMiddleware);
   app.use(errorMiddleware);

@@ -32,6 +32,13 @@ async function main() {
     throw new Error('DATABASE_URL is required to seed the database');
   }
 
+  const isProduction = process.env.NODE_ENV === 'production';
+
+  // The development default is documented publicly, so it must never reach production.
+  if (isProduction && !process.env.ADMIN_PASSWORD) {
+    throw new Error('ADMIN_PASSWORD is required to seed a production database');
+  }
+
   const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
   const prisma = new PrismaClient({ adapter });
 
@@ -73,6 +80,7 @@ async function main() {
         lastName: 'Admin',
         roleId: adminRole.id,
         isActive: true,
+        mustChangePassword: isProduction,
       },
     });
 

@@ -37,6 +37,14 @@ const updateUserSchema = z.object({
   query: z.object({}).optional(),
 });
 
+const resetPasswordSchema = z.object({
+  body: z.object({
+    temporaryPassword: passwordSchema,
+  }),
+  params: uuidParamSchema,
+  query: z.object({}).optional(),
+});
+
 const userIdSchema = z.object({
   body: z.object({}).optional(),
   params: uuidParamSchema,
@@ -63,6 +71,7 @@ const listUsersSchema = z.object({
 module.exports = {
   createUserSchema,
   updateUserSchema,
+  resetPasswordSchema,
   userIdSchema,
   listUsersSchema,
 };

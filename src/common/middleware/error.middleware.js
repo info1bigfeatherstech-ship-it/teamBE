@@ -57,11 +57,14 @@ function errorMiddleware(err, req, res, next) {
     });
   }
 
+  // Validation details describe the client's own input, so forms need them in production too.
+  const exposeDetails = !env.isProduction || mappedError.name === 'ValidationError';
+
   return failure(res, {
     statusCode,
     message: isOperational || statusCode < 500 ? message : 'Internal server error',
     code,
-    details: env.isProduction ? null : details,
+    details: exposeDetails ? details : null,
   });
 }
 
