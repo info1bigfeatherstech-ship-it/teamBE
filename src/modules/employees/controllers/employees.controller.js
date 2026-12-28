@@ -14,7 +14,7 @@ class EmployeesController {
   });
 
   create = asyncHandler(async (req, res) => {
-    const employee = await employeesService.createEmployee(req.validated.body);
+    const employee = await employeesService.createEmployee(req.validated.body, req.user);
     return success(res, {
       statusCode: HTTP_STATUS.CREATED,
       message: 'Employee created successfully',
@@ -42,7 +42,8 @@ class EmployeesController {
   update = asyncHandler(async (req, res) => {
     const employee = await employeesService.updateEmployee(
       req.validated.params.id,
-      req.validated.body
+      req.validated.body,
+      req.user
     );
     return success(res, {
       message: 'Employee updated successfully',
@@ -51,7 +52,11 @@ class EmployeesController {
   });
 
   createLogin = asyncHandler(async (req, res) => {
-    const employee = await employeesService.createLogin(req.validated.params.id, req.validated.body);
+    const employee = await employeesService.createLogin(
+      req.validated.params.id,
+      req.validated.body,
+      req.user
+    );
     return success(res, {
       statusCode: HTTP_STATUS.CREATED,
       message: 'Employee login created successfully',

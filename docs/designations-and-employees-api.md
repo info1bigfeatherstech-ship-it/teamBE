@@ -45,6 +45,8 @@ An employee can exist without a login. Create an employee's login with the emplo
 | Create, update, deactivate them | Yes | Yes | No | No |
 | Read shifts, punches, attendance | Yes | Yes | Yes | No |
 | Manage shifts, record punches, calculate attendance | Yes | Yes | No | No |
+| Give an employee login the `EMPLOYEE` or `MANAGER` role | Yes | Yes | No | No |
+| Give an employee login `ADMIN`, `HR`, or a custom role | Yes | No | No | No |
 | Link an existing user to an employee | Yes | No | No | No |
 | Manage `/users` | Yes | No | No | No |
 | Read own attendance with `/attendance/me` | Yes | Yes | Yes | Yes |
@@ -129,7 +131,7 @@ Dropdown calls:
 | Shift | `GET /shifts?isActive=true&pageSize=100` |
 | User to link, for ADMIN | `GET /users?linked=false&isActive=true&search=<employee-email>` |
 
-HR can read roles. Only ADMIN can call `/users` and `/roles` write APIs. Creating an employee login does not use `/users`; it uses the employee API.
+`GET /roles` returns every role to ADMIN and only `EMPLOYEE` and `MANAGER` to HR. For HR, `GET /roles/:id` returns `404` for any other role. Only ADMIN can call `/users` and `/roles` write APIs. Creating an employee login does not use `/users`; it uses the employee API.
 
 ## Designations
 
@@ -261,7 +263,7 @@ The login uses the employee email. The password is temporary. The response never
 
 | Login field | Required | Rule |
 |---|---|---|
-| `roleId` | No | Active role. Defaults to the `EMPLOYEE` role |
+| `roleId` | No | Active role. Defaults to the `EMPLOYEE` role. HR can send only `EMPLOYEE` or `MANAGER`; any other role returns `403` |
 | `password` | Yes | 8-72 characters with uppercase, lowercase, and a number |
 
 ### Create a login later
@@ -276,6 +278,16 @@ The login uses the employee email. The password is temporary. The response never
 ```
 
 The same login fields apply. Success: `201`. If the employee already has a login, the API returns `409`. If the employee is inactive, the API returns `409`. If a standalone user already has the employee email, the API returns `409`; link that user instead.
+
+### Protected employee logins
+
+When an employee's linked login has a role other than `EMPLOYEE` or `MANAGER`, only ADMIN can:
+
+- change that employee's `email`
+- deactivate that employee with `DELETE /employees/:id`
+- reactivate that employee
+
+HR receives `403` for these actions. HR can still edit the other employee fields, such as phone, department, and designation. Sending the unchanged `email` is accepted. Hide or disable these actions for HR when `employee.user.role.code` is not `EMPLOYEE` or `MANAGER`.
 
 ### Link an existing user
 
@@ -950,6 +962,8 @@ Any logged-in user linked to an employee can call these.
 | Deactivate designation or department that still has active employees | `409` |
 | Employee reports to themselves, or the chain loops | `409` |
 | MANAGER tries to create or edit | `403` |
+| HR assigns a role other than `EMPLOYEE` or `MANAGER` | `403` |
+| HR changes the email of, deactivates, or reactivates an employee with a protected login | `403` |
 | No token | `401` |
 | Deactivated employee tries to log in | `403` |
 | Duplicate shift name or code | `409` |

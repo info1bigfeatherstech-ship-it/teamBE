@@ -15,6 +15,7 @@ const {
 } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 const { SYSTEM_ROLE_CODES } = require('../../roles/constants/roles.constants');
+const { assertCanAssignRole, assertCanManageLogin } = require('../../roles/utils/role-policy');
 const { getRequiredPrisma } = require('../../../config/database');
 const { lockEmail } = require('../../../common/utils/email-lock');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
@@ -72,11 +73,12 @@ class EmployeesService {
     return designation;
   }
 
-  async assertAssignableRole(roleId) {
+  async assertAssignableRole(roleId, actor) {
     const role = await rolesModel.findById(roleId);
     if (!role) {
       throw new NotFoundError('Role not found');
     }
+    assertCanAssignRole(actor, role.code);
     if (!role.isActive) {
       throw new ForbiddenError('Cannot assign an inactive role');
     }
@@ -120,10 +122,11 @@ class EmployeesService {
     throw new ConflictError('Reporting manager chain is too deep');
   }
 
-  async resolveLoginRole(roleId) {
+  async resolveLoginRole(roleId, actor) {
     if (roleId) {
-      return this.assertAssignableRole(roleId);
+      return this.assertAssignableRole(roleId, actor);
     }
+    assertCanAssignRole(actor, SYSTEM_ROLE_CODES.EMPLOYEE);
     const role = await rolesModel.findByCode(SYSTEM_ROLE_CODES.EMPLOYEE);
     if (!role || !role.isActive) {
       throw new ConflictError('Default EMPLOYEE role is not available. Send a roleId');
@@ -131,7 +134,8 @@ class EmployeesService {
     return role;
   }
 
-  async buildUserData({ email, firstName, lastName, roleId, password, linkHint }) {
+  async buildUserData({ email, firstName, lastName, roleId, password, linkHint, actor }) {
+    const role = await this.resolveLoginRole(roleId, actor);
     const existing = await usersModel.findByEmail(email);
     if (existing) {
       throw new ConflictError(
@@ -139,8 +143,6 @@ class EmployeesService {
         { userId: existing.id }
       );
     }
-
-    const role = await this.resolveLoginRole(roleId);
 
     return {
       email,
@@ -154,7 +156,7 @@ class EmployeesService {
     };
   }
 
-  async createEmployee(payload) {
+  async createEmployee(payload, actor) {
     await this.assertUnique(payload);
     await this.assertActiveDepartment(payload.departmentId);
     await this.assertActiveDesignation(payload.designationId);
@@ -167,6 +169,7 @@ class EmployeesService {
           lastName: payload.lastName,
           roleId: payload.login.roleId,
           password: payload.login.password,
+          actor,
           linkHint: 'Create the employee without a login, then an admin can link this user',
         })
       : null;
@@ -190,6 +193,9 @@ class EmployeesService {
           throw new ConflictError('Cannot assign an inactive designation');
         }
 
+        if (user) {
+          await employeesModel.lockAssignableRole(tx, user.roleId, actor);
+        }
         const createdUser = user ? await tx.user.create({ data: user }) : null;
         return tx.employee.create({
           data: {
@@ -279,8 +285,18 @@ class EmployeesService {
     };
   }
 
-  async updateEmployee(id, payload) {
+  async updateEmployee(id, payload, actor) {
     const employee = await this.getEmployeeById(id);
+
+    const linkedRole = employee.user?.role?.code;
+    if (linkedRole) {
+      if (payload.email !== undefined && payload.email !== employee.email) {
+        assertCanManageLogin(actor, linkedRole, 'change the email of');
+      }
+      if (payload.isActive === true && !employee.isActive) {
+        assertCanManageLogin(actor, linkedRole, 'reactivate');
+      }
+    }
 
     await this.assertUnique(payload, id);
 
@@ -326,10 +342,10 @@ class EmployeesService {
       ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
     };
 
-    return employeesModel.updateById(id, changes);
+    return employeesModel.updateById(id, changes, actor);
   }
 
-  async createLogin(id, { roleId, password }) {
+  async createLogin(id, { roleId, password }, actor) {
     const employee = await this.getEmployeeById(id);
 
     if (!employee.isActive) {
@@ -345,11 +361,17 @@ class EmployeesService {
       lastName: employee.lastName,
       roleId,
       password,
+      actor,
       linkHint: 'An admin can link this user to the employee',
     });
 
-    const linked = await employeesModel.createLogin(id, user);
-    logger.info('Login created for employee', { employeeId: id, userId: linked.userId });
+    const linked = await employeesModel.createLogin(id, user, actor);
+    logger.info('Login created for employee', {
+      employeeId: id,
+      userId: linked.userId,
+      role: linked.user.role.code,
+      actorId: actor.id,
+    });
     return linked;
   }
 
@@ -370,16 +392,10 @@ class EmployeesService {
       throw new ForbiddenError('You cannot deactivate your own employee record');
     }
 
-    if (employee.user?.role?.code === SYSTEM_ROLE_CODES.ADMIN && employee.user.isActive) {
-      const activeAdmins = await employeesModel.countActiveAdmins(employee.user.role.id);
-      if (activeAdmins <= 1) {
-        throw new ForbiddenError('The last active admin cannot be deactivated');
-      }
-    }
-
     const deactivated = await employeesModel.deactivateWithUser(
       id,
-      SESSION_END_REASONS.USER_DEACTIVATED
+      SESSION_END_REASONS.USER_DEACTIVATED,
+      actor
     );
 
     if (!deactivated) {

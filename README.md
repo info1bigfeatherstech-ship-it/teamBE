@@ -190,6 +190,8 @@ All `/users` routes require `ADMIN`. `POST /users` is for standalone logins and 
 
 `ADMIN` and `HR` can read and write. `MANAGER` can only read.
 
+`HR` can give employee logins only the `EMPLOYEE` or `MANAGER` role, and `GET /roles` shows HR only those roles. Only `ADMIN` can change the email of, deactivate, or reactivate an employee whose login has any other role.
+
 An employee is the HR record. A user is the login. Creating an employee can also create the login, and the login uses the employee email.
 
 | Method | Endpoint | Purpose |

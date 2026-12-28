@@ -15,7 +15,7 @@ class RolesController {
   });
 
   list = asyncHandler(async (req, res) => {
-    const result = await rolesService.listRoles(req.validated.query);
+    const result = await rolesService.listRoles(req.validated.query, req.user);
     return success(res, {
       message: 'Roles fetched successfully',
       data: rolesView.many(result.items),
@@ -24,7 +24,7 @@ class RolesController {
   });
 
   getById = asyncHandler(async (req, res) => {
-    const role = await rolesService.getRoleById(req.validated.params.id);
+    const role = await rolesService.getVisibleRoleById(req.validated.params.id, req.user);
     return success(res, {
       message: 'Role fetched successfully',
       data: rolesView.one(role),

@@ -1,6 +1,7 @@
 const rolesModel = require('../models/roles.model');
 const { NotFoundError, ConflictError, ForbiddenError } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
+const { manageableRoleCodes, canManageRole } = require('../utils/role-policy');
 
 class RolesService {
   async createRole(payload) {
@@ -29,9 +30,22 @@ class RolesService {
     return role;
   }
 
-  async listRoles(query = {}) {
+  async getVisibleRoleById(id, actor) {
+    const role = await this.getRoleById(id);
+    if (!canManageRole(actor, role.code)) {
+      throw new NotFoundError('Role not found');
+    }
+    return role;
+  }
+
+  async listRoles(query = {}, actor) {
     const pagination = getPagination(query);
     const where = {};
+
+    const allowed = manageableRoleCodes(actor);
+    if (allowed !== null) {
+      where.code = { in: allowed };
+    }
 
     if (typeof query.isActive === 'boolean') {
       where.isActive = query.isActive;

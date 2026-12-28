@@ -79,6 +79,7 @@ describe('Employees API', () => {
     const linkedUserIds = employees.map(({ userId }) => userId).filter(Boolean);
     await prisma.employee.deleteMany({ where: { employeeCode: { startsWith: RUN } } });
     await prisma.user.deleteMany({ where: { id: { in: [...userIds, ...linkedUserIds] } } });
+    await prisma.role.deleteMany({ where: { code: { startsWith: RUN } } });
     await prisma.department.deleteMany({ where: { code: { startsWith: RUN } } });
     await prisma.designation.deleteMany({ where: { code: { startsWith: RUN } } });
     await disconnectDatabase();
@@ -385,6 +386,70 @@ describe('Employees API', () => {
     const restored = await send('patch', `/${employee.id}`).send({ isActive: true });
     assert.equal(restored.status, 200);
     assert.equal(restored.body.data.user.isActive, true);
+  });
+
+  it('limits which roles HR can assign and see', async () => {
+    const prisma = getRequiredPrisma();
+    const roleId = async (code) => (await prisma.role.findUnique({ where: { code } })).id;
+    const custom = await prisma.role.create({ data: { name: `Custom ${RUN}`, code: `${RUN}_CUSTOM` } });
+
+    const roles = await request(app).get('/api/v1/roles').query({ pageSize: 100 }).set(authHeader(tokens.HR));
+    assert.equal(roles.status, 200);
+    assert.deepEqual(roles.body.data.map((role) => role.code).sort(), ['EMPLOYEE', 'MANAGER']);
+    assert.equal(roles.body.meta.total, 2);
+
+    const adminRoleId = await roleId('ADMIN');
+    assert.equal((await request(app).get(`/api/v1/roles/${adminRoleId}`).set(authHeader(tokens.HR))).status, 404);
+    assert.equal((await request(app).get(`/api/v1/roles/${employeeRoleId}`).set(authHeader(tokens.HR))).status, 200);
+    assert.equal((await request(app).get(`/api/v1/roles/${adminRoleId}`).set(authHeader(tokens.ADMIN))).status, 200);
+
+    const employee = await createEmployee();
+    for (const blocked of [adminRoleId, await roleId('HR'), custom.id]) {
+      const login = { roleId: blocked, password: TEMPORARY_PASSWORD };
+      const payload = uniqueEmployee({ login });
+      assert.equal((await send('post', '', 'HR').send(payload)).status, 403);
+      assert.equal(await prisma.employee.count({ where: { employeeCode: payload.employeeCode } }), 0);
+      assert.equal((await send('post', `/${employee.id}/login`, 'HR').send(login)).status, 403);
+    }
+
+    const allowed = await send('post', `/${employee.id}/login`, 'HR').send({
+      roleId: await roleId('MANAGER'),
+      password: TEMPORARY_PASSWORD,
+    });
+    assert.equal(allowed.status, 201, JSON.stringify(allowed.body));
+    assert.equal(allowed.body.data.user.role.code, 'MANAGER');
+
+    const byAdmin = await createEmployee({ login: { roleId: custom.id, password: TEMPORARY_PASSWORD } });
+    assert.equal(byAdmin.user.role.code, custom.code);
+  });
+
+  it('protects privileged employee logins from HR', async () => {
+    const prisma = getRequiredPrisma();
+    for (const code of ['ADMIN', 'HR']) {
+      const role = await prisma.role.findUnique({ where: { code } });
+      const employee = await createEmployee({ login: { roleId: role.id, password: TEMPORARY_PASSWORD } });
+      const path = `/${employee.id}`;
+
+      const details = await send('patch', path, 'HR').send({ phone: '9876543210', email: employee.email });
+      assert.equal(details.status, 200, JSON.stringify(details.body));
+
+      const newEmail = `${code}.${RUN}@teamcentro.local`.toLowerCase();
+      assert.equal((await send('patch', path, 'HR').send({ email: newEmail })).status, 403);
+      assert.equal((await send('delete', path, 'HR')).status, 403);
+
+      assert.equal((await send('patch', path).send({ email: newEmail })).status, 200);
+      assert.equal((await send('delete', path)).status, 200);
+      assert.equal((await send('patch', path, 'HR').send({ isActive: true })).status, 403);
+      const restored = await send('patch', path).send({ isActive: true });
+      assert.equal(restored.status, 200);
+      assert.equal(restored.body.data.user.isActive, true);
+    }
+
+    const regular = await createEmployee({ login: { password: TEMPORARY_PASSWORD } });
+    const moved = await send('patch', `/${regular.id}`, 'HR').send({ email: `moved.${RUN}@teamcentro.local` });
+    assert.equal(moved.status, 200);
+    assert.equal((await send('delete', `/${regular.id}`, 'HR')).status, 200);
+    assert.equal((await send('patch', `/${regular.id}`, 'HR').send({ isActive: true })).status, 200);
   });
 
   it('blocks deactivating a department or designation that still has active employees', async () => {

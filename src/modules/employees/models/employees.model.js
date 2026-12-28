@@ -1,6 +1,8 @@
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
-const { ConflictError, NotFoundError } = require('../../../common/errors/AppError');
+const { ConflictError, NotFoundError, ForbiddenError } = require('../../../common/errors/AppError');
+const { assertCanAssignRole, assertCanManageLogin } = require('../../roles/utils/role-policy');
+const { SYSTEM_ROLE_CODES } = require('../../roles/constants/roles.constants');
 const { lockEmail } = require('../../../common/utils/email-lock');
 const { revokeUserSessions } = require('../../../common/security/session');
 const { todayInCompany, toDateOnly } = require('../../shifts/utils/shift-time');
@@ -91,6 +93,31 @@ class EmployeesModel {
     return row || null;
   }
 
+  /** Confirms, under a lock, that the role can still be given to a new login. */
+  async lockAssignableRole(tx, roleId, actor) {
+    const [role] = await tx.$queryRaw`
+      SELECT code, is_active AS "isActive" FROM roles WHERE id = ${roleId}::uuid FOR SHARE
+    `;
+    if (!role) {
+      throw new NotFoundError('Role not found');
+    }
+    assertCanAssignRole(actor, role.code);
+    if (!role.isActive) {
+      throw new ForbiddenError('Cannot assign an inactive role');
+    }
+    return role;
+  }
+
+  async lockLinkedLogin(tx, userId) {
+    const [login] = await tx.$queryRaw`
+      SELECT u.id, u.is_active AS "isActive", u.role_id AS "roleId", r.code AS "roleCode"
+      FROM users u JOIN roles r ON r.id = u.role_id
+      WHERE u.id = ${userId}::uuid
+      FOR UPDATE OF u
+    `;
+    return login || null;
+  }
+
   async findById(id) {
     try {
       return await this.db.employee.findUnique({ where: { id }, include: employeeInclude() });
@@ -146,7 +173,7 @@ class EmployeesModel {
     }
   }
 
-  async updateById(id, data) {
+  async updateById(id, data, actor) {
     try {
       return await this.db.$transaction(async (tx) => {
         if (data.email !== undefined) {
@@ -155,6 +182,24 @@ class EmployeesModel {
         const locked = await this.lockEmployee(tx, id);
         if (!locked) {
           throw new NotFoundError('Employee not found');
+        }
+
+        if (locked.userId) {
+          const reactivating = data.isActive === true && !locked.isActive;
+          let emailChanging = false;
+          if (data.email !== undefined) {
+            const current = await tx.employee.findUnique({ where: { id }, select: { email: true } });
+            emailChanging = current.email !== data.email;
+          }
+          if (emailChanging || reactivating) {
+            const login = await this.lockLinkedLogin(tx, locked.userId);
+            if (login && emailChanging) {
+              assertCanManageLogin(actor, login.roleCode, 'change the email of');
+            }
+            if (login && reactivating) {
+              assertCanManageLogin(actor, login.roleCode, 'reactivate');
+            }
+          }
         }
 
         if (locked && data.dateOfJoining) {
@@ -227,10 +272,11 @@ class EmployeesModel {
     });
   }
 
-  async createLogin(employeeId, userData) {
+  async createLogin(employeeId, userData, actor) {
     try {
       return await this.db.$transaction(async (tx) => {
         const current = await this.lockEmployeeForLogin(tx, employeeId);
+        await this.lockAssignableRole(tx, userData.roleId, actor);
         const user = await tx.user.create({
           data: {
             ...userData,
@@ -307,18 +353,31 @@ class EmployeesModel {
    * Deactivates the employee and, when linked, the login account. Returns null when the
    * employee is missing or already inactive.
    */
-  async deactivateWithUser(id, reason) {
+  async deactivateWithUser(id, reason, actor) {
     try {
       return await this.db.$transaction(async (tx) => {
-        const updated = await tx.employee.updateMany({
-          where: { id, isActive: true },
-          data: { isActive: false },
-        });
-
-        if (updated.count !== 1) {
+        const locked = await this.lockEmployee(tx, id);
+        if (!locked || !locked.isActive) {
           return null;
         }
 
+        if (locked.userId) {
+          if (locked.userId === actor?.id) {
+            throw new ForbiddenError('You cannot deactivate your own employee record');
+          }
+          const login = await this.lockLinkedLogin(tx, locked.userId);
+          if (login) {
+            assertCanManageLogin(actor, login.roleCode, 'deactivate');
+            if (login.roleCode === SYSTEM_ROLE_CODES.ADMIN && login.isActive) {
+              const activeAdmins = await tx.user.count({ where: { roleId: login.roleId, isActive: true } });
+              if (activeAdmins <= 1) {
+                throw new ForbiddenError('The last active admin cannot be deactivated');
+              }
+            }
+          }
+        }
+
+        await tx.employee.update({ where: { id }, data: { isActive: false } });
         const employee = await tx.employee.findUnique({ where: { id }, include: employeeInclude() });
 
         if (employee.userId) {
@@ -331,14 +390,6 @@ class EmployeesModel {
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to deactivate employee');
-    }
-  }
-
-  async countActiveAdmins(adminRoleId) {
-    try {
-      return await this.db.user.count({ where: { roleId: adminRoleId, isActive: true } });
-    } catch (error) {
-      throw mapPrismaError(error, 'Failed to count admin users');
     }
   }
 }
