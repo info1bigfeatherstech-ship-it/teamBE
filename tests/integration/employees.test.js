@@ -104,6 +104,7 @@ describe('Employees API', () => {
     assert.equal(response.body.data.department.id, department.id);
     assert.equal(response.body.data.designation.id, designation.id);
     assert.equal(response.body.data.user, null);
+    assert.equal(response.body.data.currentShift, null);
     assert.equal(response.body.data.isActive, true);
   });
 

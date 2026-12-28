@@ -1,11 +1,11 @@
 const { scheduleSessionCleanup } = require('./maintenance/session-cleanup.job');
+const { scheduleAttendanceClose } = require('./attendance/attendance-close.job');
 
 /**
  * Background jobs registry.
- * Daily attendance close and reminders will be registered here.
  */
 function registerJobs() {
-  return [scheduleSessionCleanup()];
+  return [scheduleSessionCleanup(), scheduleAttendanceClose()].filter(Boolean);
 }
 
 module.exports = {

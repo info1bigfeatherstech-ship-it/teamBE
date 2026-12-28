@@ -203,6 +203,56 @@ An employee is the HR record. A user is the login. Creating an employee can also
 
 Department and designation must be active. A department or designation with active employees cannot be deactivated.
 
+## Shifts APIs
+
+`ADMIN` and `HR` can read and write. `MANAGER` can only read.
+
+Times are office time in `Asia/Kolkata`, written as `HH:mm`. If `endTime` is earlier than `startTime`, the shift crosses midnight. Weekly off days use `0` for Sunday through `6` for Saturday.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/shifts` | Create shift |
+| GET | `/shifts` | List shifts |
+| GET | `/shifts/:id` | Get shift by id |
+| PATCH | `/shifts/:id` | Update shift. Timing cannot change after the shift has been assigned |
+| DELETE | `/shifts/:id` | Deactivate shift |
+| POST | `/shifts/assignments` | Assign a shift to an employee from a date |
+| GET | `/shifts/assignments` | Assignment history |
+| GET | `/shifts/assignments/current/:employeeId` | Shift on a date, and whether that date is a weekly off |
+
+A new assignment closes the previous one on the day before. Timing cannot change after a shift has been assigned. A shift stays active while an active employee is still on it. Employee responses include `currentShift` for today in `Asia/Kolkata`.
+
+## Punches APIs
+
+`ADMIN` and `HR` can record and read punches. `MANAGER` can only read. Punches are immutable.
+
+Until office machines are connected, `ADMIN` or `HR` records `SIMULATOR` or `MANUAL` punches. `TERMINAL` punches stay reserved for ZKTeco, eSSL, and Realtime adapters. Phone, GPS, and selfie punches are not accepted.
+
+`punchedAt` must include a timezone, for example `2026-12-28T09:32:00+05:30`. A night-shift checkout after midnight stays on the previous shift date.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/punches` | Record a punch |
+| GET | `/punches` | List punches (`employeeId`, `employeeCode`, `source`, `method`, `from`, `to`) |
+| GET | `/punches/:id` | Get punch by id |
+
+A shift assignment cannot start on or before a date that already has punches.
+
+## Attendance APIs
+
+`ADMIN` and `HR` can calculate attendance. `MANAGER` can read it. Any login linked to an employee can read its own attendance.
+
+Attendance is recalculated whenever a punch is recorded, and an hourly job closes the last three days. The first punch is check-in and the last is check-out. Break is deducted when the employee stayed at least half of the shift. A full day needs `ATTENDANCE_FULL_DAY_PERCENT` (75) of scheduled minutes and a half day needs `ATTENDANCE_HALF_DAY_PERCENT` (40). A shift that has not ended stays `IN_PROGRESS`.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/attendance/calculate` | Calculate up to 31 days (`from`, `to`, `employeeId` or `departmentId`) |
+| GET | `/attendance` | List days (`employeeId`, `departmentId`, `status`, `from`, `to`) |
+| GET | `/attendance/summary` | Totals per employee (`month` or `from` and `to`) |
+| GET | `/attendance/:id` | Get one attendance day |
+| GET | `/attendance/me` | Own attendance days |
+| GET | `/attendance/me/summary` | Own attendance totals |
+
 ## Validation errors
 
 Invalid input returns `422`. `fieldErrors` keys match the input names; errors about the whole request go to `formErrors`.

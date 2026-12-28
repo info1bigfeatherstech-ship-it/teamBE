@@ -11,6 +11,59 @@ class AttendanceController {
       data: attendanceView.status(status),
     });
   });
+
+  calculate = asyncHandler(async (req, res) => {
+    const result = await attendanceService.calculate(req.validated.body);
+    return success(res, {
+      message: result.failedEmployeeIds.length
+        ? 'Attendance calculated with some failures'
+        : 'Attendance calculated successfully',
+      data: attendanceView.calculation(result),
+    });
+  });
+
+  list = asyncHandler(async (req, res) => {
+    const result = await attendanceService.list(req.validated.query);
+    return success(res, {
+      message: 'Attendance fetched successfully',
+      data: attendanceView.many(result.items),
+      meta: result.meta,
+    });
+  });
+
+  summary = asyncHandler(async (req, res) => {
+    const result = await attendanceService.summary(req.validated.query);
+    return success(res, {
+      message: 'Attendance summary fetched successfully',
+      data: attendanceView.summaries(result.items),
+      meta: result.meta,
+    });
+  });
+
+  listOwn = asyncHandler(async (req, res) => {
+    const result = await attendanceService.listOwn(req.user, req.validated.query);
+    return success(res, {
+      message: 'Your attendance fetched successfully',
+      data: attendanceView.many(result.items),
+      meta: result.meta,
+    });
+  });
+
+  summaryOwn = asyncHandler(async (req, res) => {
+    const result = await attendanceService.summaryOwn(req.user, req.validated.query);
+    return success(res, {
+      message: 'Your attendance summary fetched successfully',
+      data: attendanceView.summary(result),
+    });
+  });
+
+  getById = asyncHandler(async (req, res) => {
+    const record = await attendanceService.getById(req.validated.params.id);
+    return success(res, {
+      message: 'Attendance record fetched successfully',
+      data: attendanceView.one(record),
+    });
+  });
 }
 
 module.exports = new AttendanceController();

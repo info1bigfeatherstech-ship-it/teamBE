@@ -2,23 +2,40 @@ const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { ConflictError } = require('../../../common/errors/AppError');
 const { revokeUserSessions } = require('../../../common/security/session');
+const { todayInCompany, toDateOnly } = require('../../shifts/utils/shift-time');
 
-const employeeInclude = {
-  department: true,
-  designation: true,
-  reportingManager: {
-    select: { id: true, employeeCode: true, firstName: true, lastName: true, isActive: true },
-  },
-  user: {
-    select: {
-      id: true,
-      email: true,
-      isActive: true,
-      mustChangePassword: true,
-      role: { select: { id: true, name: true, code: true } },
+function currentShiftInclude() {
+  const today = toDateOnly(todayInCompany());
+  return {
+    where: {
+      effectiveFrom: { lte: today },
+      OR: [{ effectiveTo: null }, { effectiveTo: { gte: today } }],
     },
-  },
-};
+    include: { shift: true },
+    take: 1,
+    orderBy: { effectiveFrom: 'desc' },
+  };
+}
+
+function employeeInclude() {
+  return {
+    department: true,
+    designation: true,
+    shiftAssignments: currentShiftInclude(),
+    reportingManager: {
+      select: { id: true, employeeCode: true, firstName: true, lastName: true, isActive: true },
+    },
+    user: {
+      select: {
+        id: true,
+        email: true,
+        isActive: true,
+        mustChangePassword: true,
+        role: { select: { id: true, name: true, code: true } },
+      },
+    },
+  };
+}
 
 function mapWriteError(error, fallbackMessage) {
   if (error?.code === 'P2002') {
@@ -75,7 +92,7 @@ class EmployeesModel {
 
   async findById(id) {
     try {
-      return await this.db.employee.findUnique({ where: { id }, include: employeeInclude });
+      return await this.db.employee.findUnique({ where: { id }, include: employeeInclude() });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee');
     }
@@ -119,7 +136,7 @@ class EmployeesModel {
   async findMany({ where, skip, take, orderBy }) {
     try {
       const [items, total] = await this.db.$transaction([
-        this.db.employee.findMany({ where, skip, take, orderBy, include: employeeInclude }),
+        this.db.employee.findMany({ where, skip, take, orderBy, include: employeeInclude() }),
         this.db.employee.count({ where }),
       ]);
       return { items, total };
@@ -134,7 +151,7 @@ class EmployeesModel {
         const createdUser = user ? await tx.user.create({ data: user }) : null;
         return tx.employee.create({
           data: { ...employee, userId: createdUser?.id || null },
-          include: employeeInclude,
+          include: employeeInclude(),
         });
       });
     } catch (error) {
@@ -145,15 +162,44 @@ class EmployeesModel {
   async updateById(id, data, userChanges) {
     try {
       return await this.db.$transaction(async (tx) => {
+        const locked = await this.lockEmployee(tx, id);
+
+        if (locked && data.dateOfJoining) {
+          const earlier = await tx.employeeShiftAssignment.findFirst({
+            where: { employeeId: id, effectiveFrom: { lt: data.dateOfJoining } },
+            select: { id: true },
+          });
+          if (earlier) {
+            throw new ConflictError('Joining date cannot be after an existing shift assignment');
+          }
+        }
+
+        if (locked && data.isActive === true && !locked.isActive) {
+          const shifts = await tx.$queryRaw`
+            SELECT s.is_active AS "isActive"
+            FROM shifts s
+            WHERE s.id IN (
+              SELECT a.shift_id FROM employee_shift_assignments a
+              WHERE a.employee_id = ${id}::uuid
+                AND (a.effective_to IS NULL OR a.effective_to >= ${todayInCompany()}::date)
+            )
+            ORDER BY s.id
+            FOR UPDATE
+          `;
+          if (shifts.some((shift) => !shift.isActive)) {
+            throw new ConflictError('Cannot reactivate an employee whose assigned shift is inactive');
+          }
+        }
+
         const employee = await tx.employee.update({
           where: { id },
           data,
-          include: employeeInclude,
+          include: employeeInclude(),
         });
 
         if (userChanges && employee.userId) {
           await tx.user.update({ where: { id: employee.userId }, data: userChanges });
-          return tx.employee.findUnique({ where: { id }, include: employeeInclude });
+          return tx.employee.findUnique({ where: { id }, include: employeeInclude() });
         }
 
         return employee;
@@ -178,7 +224,7 @@ class EmployeesModel {
         const employee = await tx.employee.update({
           where: { id: employeeId },
           data: { userId: user.id },
-          include: employeeInclude,
+          include: employeeInclude(),
         });
         return { status: 'ok', employee };
       });
@@ -203,12 +249,12 @@ class EmployeesModel {
           return null;
         }
 
-        const employee = await tx.employee.findUnique({ where: { id }, include: employeeInclude });
+        const employee = await tx.employee.findUnique({ where: { id }, include: employeeInclude() });
 
         if (employee.userId) {
           await tx.user.update({ where: { id: employee.userId }, data: { isActive: false } });
           await revokeUserSessions(tx, employee.userId, reason);
-          return tx.employee.findUnique({ where: { id }, include: employeeInclude });
+          return tx.employee.findUnique({ where: { id }, include: employeeInclude() });
         }
 
         return employee;

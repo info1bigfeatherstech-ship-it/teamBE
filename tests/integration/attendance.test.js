@@ -1,0 +1,373 @@
+const { before, after, describe, it } = require('node:test');
+const assert = require('node:assert/strict');
+const request = require('supertest');
+const createApp = require('../../src/app');
+const { connectDatabase, disconnectDatabase, getRequiredPrisma } = require('../../src/config/database');
+const { loginAsAdmin, loginAsRole, authHeader } = require('../helpers/auth');
+const { calculateAttendanceDay, monthRange } = require('../../src/modules/attendance/utils/attendance-calculator');
+const { resolveShiftDate } = require('../../src/modules/punches/utils/punch-time');
+const attendanceService = require('../../src/modules/attendance/services/attendance.service');
+const { todayInCompany, addDays } = require('../../src/modules/shifts/utils/shift-time');
+
+const BASE = '/api/v1/attendance';
+const RUN = `A${Date.now()}`;
+const UNKNOWN_ID = '11111111-1111-4111-8111-111111111111';
+
+const app = createApp();
+const tokens = {};
+const users = {};
+const userIds = [];
+let department;
+let designation;
+let shift;
+let employee;
+
+function api(method, path, role = 'ADMIN') {
+  return request(app)[method](`/api/v1${path}`).set(authHeader(tokens[role]));
+}
+
+function send(method, path, role = 'ADMIN') {
+  return request(app)[method](`${BASE}${path}`).set(authHeader(tokens[role]));
+}
+
+async function create(path, body) {
+  const response = await api('post', path).send(body);
+  assert.equal(response.status, 201, JSON.stringify(response.body));
+  return response.body.data;
+}
+
+function createEmployee(suffix) {
+  return create('/employees', {
+    employeeCode: `${RUN}-${suffix}`,
+    firstName: 'Attendance',
+    lastName: 'Worker',
+    email: `att.${suffix}.${RUN}@teamcentro.local`.toLowerCase(),
+    departmentId: department.id,
+    designationId: designation.id,
+    dateOfJoining: '2026-04-01',
+    employmentType: 'FULL_TIME',
+  });
+}
+
+function punch(worker, punchedAt) {
+  return create('/punches', {
+    employeeCode: worker.employeeCode,
+    punchedAt: `${punchedAt}+05:30`,
+    method: 'FINGERPRINT',
+    source: 'SIMULATOR',
+  });
+}
+
+async function dayOf(worker, date) {
+  const response = await send('get', '').query({ employeeId: worker.id, from: date, to: date });
+  assert.equal(response.status, 200, JSON.stringify(response.body));
+  return response.body.data[0];
+}
+
+const policy = { fullDayPercent: 75, halfDayPercent: 40 };
+const dayShift = {
+  id: 'shift',
+  startTime: '09:30',
+  endTime: '18:30',
+  graceMinutes: 10,
+  breakMinutes: 60,
+  weeklyOffDays: [0],
+};
+
+function calc(times, { date = '2026-04-02', shiftDef = dayShift, now = '2026-04-10T00:00:00' } = {}) {
+  return calculateAttendanceDay({
+    date,
+    shift: shiftDef,
+    punches: times.map((time) => ({ punchedAt: new Date(`${time}+05:30`) })),
+    now: new Date(`${now}+05:30`),
+    policy,
+  });
+}
+
+describe('Attendance calculation rules', () => {
+  it('marks a full day present and deducts the break', () => {
+    const day = calc(['2026-04-02T09:25:00', '2026-04-02T18:30:00']);
+    assert.equal(day.status, 'PRESENT');
+    assert.equal(day.scheduledMinutes, 480);
+    assert.equal(day.workedMinutes, 485);
+    assert.equal(day.lateMinutes, 0);
+    assert.equal(day.earlyLeaveMinutes, 0);
+  });
+
+  it('applies grace before counting late minutes', () => {
+    assert.equal(calc(['2026-04-02T09:40:00', '2026-04-02T18:30:00']).lateMinutes, 0);
+    assert.equal(calc(['2026-04-02T09:45:00', '2026-04-02T18:30:00']).lateMinutes, 15);
+  });
+
+  it('classifies half day, short day, and early leave', () => {
+    const half = calc(['2026-04-02T09:30:00', '2026-04-02T14:30:00']);
+    assert.equal(half.status, 'HALF_DAY');
+    assert.equal(half.workedMinutes, 240);
+    assert.equal(half.earlyLeaveMinutes, 240);
+
+    const short = calc(['2026-04-02T09:30:00', '2026-04-02T11:00:00']);
+    assert.equal(short.status, 'ABSENT');
+    assert.equal(short.workedMinutes, 90);
+  });
+
+  it('treats a single or repeated tap as a missing punch', () => {
+    assert.equal(calc(['2026-04-02T09:30:00']).status, 'MISSING_PUNCH');
+    const tap = calc(['2026-04-02T09:30:00', '2026-04-02T09:30:20']);
+    assert.equal(tap.status, 'MISSING_PUNCH');
+    assert.equal(tap.checkOutAt, null);
+    assert.equal(tap.punchCount, 2);
+  });
+
+  it('keeps a running shift in progress and skips one that has not started', () => {
+    assert.equal(calc([], { now: '2026-04-02T08:00:00' }), null);
+    assert.equal(calc([], { now: '2026-04-02T11:00:00' }).status, 'IN_PROGRESS');
+    const lunch = calc(['2026-04-02T09:30:00', '2026-04-02T13:00:00'], { now: '2026-04-02T14:00:00' });
+    assert.equal(lunch.status, 'IN_PROGRESS');
+    assert.equal(lunch.earlyLeaveMinutes, 0);
+    assert.equal(calc([], { now: '2026-04-02T18:30:00' }).status, 'ABSENT');
+  });
+
+  it('records weekly off work without late or early leave', () => {
+    const off = calc(['2026-04-05T11:00:00', '2026-04-05T15:00:00'], { date: '2026-04-05' });
+    assert.equal(off.status, 'WEEKLY_OFF');
+    assert.equal(off.lateMinutes, 0);
+    assert.equal(off.earlyLeaveMinutes, 0);
+    assert.equal(off.workedMinutes, 240);
+  });
+
+  it('calculates a night shift across midnight', () => {
+    const night = { ...dayShift, startTime: '22:00', endTime: '06:00', breakMinutes: 30 };
+    const day = calc(['2026-04-02T22:20:00', '2026-04-03T05:30:00'], { shiftDef: night });
+    assert.equal(day.status, 'PRESENT');
+    assert.equal(day.lateMinutes, 20);
+    assert.equal(day.earlyLeaveMinutes, 30);
+    assert.equal(day.workedMinutes, 400);
+  });
+
+  it('keeps a late night-shift checkout on the previous shift date', () => {
+    const night = { shift: { startTime: '22:00', endTime: '06:00', crossesMidnight: true } };
+    const resolve = (officeTime, todayAssignment = night) =>
+      resolveShiftDate({ officeDate: '2026-04-03', officeTime, todayAssignment, yesterdayAssignment: night });
+    assert.equal(resolve('06:15').shiftDate, '2026-04-02');
+    assert.equal(resolve('21:50').shiftDate, '2026-04-03');
+    const early = { shift: { startTime: '07:00', endTime: '15:00', crossesMidnight: false } };
+    assert.equal(resolve('06:45', early).shiftDate, '2026-04-03');
+  });
+
+  it('builds month ranges', () => {
+    assert.deepEqual(monthRange('2028-02'), { from: '2028-02-01', to: '2028-02-29' });
+  });
+});
+
+describe('Attendance API', () => {
+  before(async () => {
+    await connectDatabase();
+    tokens.ADMIN = (await loginAsAdmin(app)).accessToken;
+    for (const role of ['HR', 'MANAGER', 'EMPLOYEE']) {
+      const session = await loginAsRole(app, role);
+      tokens[role] = session.accessToken;
+      users[role] = session.user;
+      userIds.push(session.user.id);
+    }
+
+    department = await create('/organization/departments', { name: `Att Dept ${RUN}`, code: `${RUN}_DEPT` });
+    designation = await create('/organization/designations', { name: `Att Role ${RUN}`, code: `${RUN}_DES` });
+    shift = await create('/shifts', {
+      name: `Att Shift ${RUN}`,
+      code: `${RUN}_DAY`,
+      startTime: '09:30',
+      endTime: '18:30',
+      graceMinutes: 10,
+      breakMinutes: 60,
+      weeklyOffDays: [0],
+    });
+    employee = await createEmployee(1);
+    await create('/shifts/assignments', { employeeId: employee.id, shiftId: shift.id, effectiveFrom: '2026-04-01' });
+  });
+
+  after(async () => {
+    const prisma = getRequiredPrisma();
+    const own = { employee: { employeeCode: { startsWith: RUN } } };
+    await prisma.attendanceDay.deleteMany({ where: own });
+    await prisma.punch.deleteMany({ where: own });
+    await prisma.employeeShiftAssignment.deleteMany({ where: own });
+    await prisma.employee.deleteMany({ where: { employeeCode: { startsWith: RUN } } });
+    await prisma.shift.deleteMany({ where: { code: { startsWith: RUN } } });
+    await prisma.department.deleteMany({ where: { code: { startsWith: RUN } } });
+    await prisma.designation.deleteMany({ where: { code: { startsWith: RUN } } });
+    await prisma.user.deleteMany({ where: { id: { in: userIds } } });
+    await disconnectDatabase();
+  });
+
+  it('rejects unauthenticated access', async () => {
+    assert.equal((await request(app).get(BASE)).status, 401);
+    assert.equal((await request(app).get(`${BASE}/me`)).status, 401);
+  });
+
+  it('updates attendance as punches arrive', async () => {
+    await punch(employee, '2026-04-01T09:45:00');
+    assert.equal((await dayOf(employee, '2026-04-01')).status, 'MISSING_PUNCH');
+
+    await punch(employee, '2026-04-01T18:30:00');
+    const day = await dayOf(employee, '2026-04-01');
+    assert.equal(day.status, 'PRESENT');
+    assert.equal(day.checkInTime, '09:45');
+    assert.equal(day.checkOutTime, '18:30');
+    assert.equal(day.lateMinutes, 15);
+    assert.equal(day.shift.id, shift.id);
+
+    const fetched = await send('get', `/${day.id}`);
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.body.data.employee.id, employee.id);
+  });
+
+  it('calculates a range and stays idempotent', async () => {
+    await punch(employee, '2026-04-02T09:30:00');
+    await punch(employee, '2026-04-02T14:30:00');
+    await punch(employee, '2026-04-03T09:30:00');
+
+    const body = { from: '2026-04-01', to: '2026-04-05', employeeId: employee.id };
+    const first = await send('post', '/calculate').send(body);
+    assert.equal(first.status, 200, JSON.stringify(first.body));
+    assert.equal(first.body.data.recordsCalculated, 5);
+    assert.deepEqual(first.body.data.failedEmployeeIds, []);
+
+    const [a, b] = await Promise.all([
+      send('post', '/calculate').send(body),
+      send('post', '/calculate').send(body),
+    ]);
+    assert.equal(a.status, 200);
+    assert.equal(b.status, 200);
+
+    const list = await send('get', '').query({
+      employeeId: employee.id,
+      from: '2026-04-01',
+      to: '2026-04-05',
+      sortOrder: 'asc',
+    });
+    assert.deepEqual(
+      list.body.data.map((row) => row.status),
+      ['PRESENT', 'HALF_DAY', 'MISSING_PUNCH', 'ABSENT', 'WEEKLY_OFF']
+    );
+
+    const absent = await send('get', '').query({
+      departmentId: department.id,
+      from: '2026-04-01',
+      to: '2026-04-05',
+      status: 'ABSENT',
+    });
+    assert.equal(absent.body.data.length, 1);
+  });
+
+  it('summarizes a month', async () => {
+    const response = await send('get', '/summary').query({ month: '2026-04', departmentId: department.id });
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    const [summary] = response.body.data;
+    assert.equal(summary.totalDays, 5);
+    assert.equal(summary.presentDays, 1.5);
+    assert.equal(summary.lateDays, 1);
+    assert.equal(summary.lateMinutes, 15);
+    assert.equal(summary.counts.ABSENT, 1);
+    assert.equal(response.body.meta.to, '2026-04-30');
+  });
+
+  it('validates calculation and query input', async () => {
+    const future = await send('post', '/calculate').send({ from: addDays(todayInCompany(), 1) });
+    assert.equal(future.status, 422);
+    assert.ok(future.body.details.fieldErrors.from);
+
+    const long = await send('post', '/calculate').send({ from: '2026-01-01', to: '2026-03-01' });
+    assert.equal(long.status, 422);
+
+    const reversed = await send('get', '').query({ from: '2026-04-05', to: '2026-04-01' });
+    assert.equal(reversed.status, 422);
+
+    const both = await send('get', '/summary').query({ month: '2026-04', from: '2026-04-01', to: '2026-04-02' });
+    assert.equal(both.status, 422);
+
+    const halfRange = await send('get', '/summary').query({ from: '2026-04-01' });
+    assert.equal(halfRange.status, 422);
+
+    assert.equal((await send('post', '/calculate').send({ from: '2026-04-01', employeeId: UNKNOWN_ID })).status, 404);
+    assert.equal((await send('post', '/calculate').send({ from: '2026-04-01', departmentId: UNKNOWN_ID })).status, 404);
+    assert.equal((await send('get', `/${UNKNOWN_ID}`)).status, 404);
+
+    const unassigned = await createEmployee(2);
+    const noShift = await send('post', '/calculate').send({ from: '2026-04-01', employeeId: unassigned.id });
+    assert.equal(noShift.status, 409);
+  });
+
+  it('protects recorded punches from a backdated shift change and refreshes open days', async () => {
+    const other = await create('/shifts', {
+      name: `Att Other ${RUN}`,
+      code: `${RUN}_OTHER`,
+      startTime: '10:00',
+      endTime: '19:00',
+      weeklyOffDays: [6],
+    });
+
+    const blocked = await api('post', '/shifts/assignments').send({
+      employeeId: employee.id,
+      shiftId: other.id,
+      effectiveFrom: '2026-04-03',
+    });
+    assert.equal(blocked.status, 409);
+
+    await create('/shifts/assignments', { employeeId: employee.id, shiftId: other.id, effectiveFrom: '2026-04-04' });
+    const moved = await dayOf(employee, '2026-04-04');
+    assert.equal(moved.shift.id, other.id);
+    assert.equal(moved.status, 'WEEKLY_OFF');
+
+    const sameTiming = await api('patch', `/shifts/${shift.id}`).send({
+      name: `Att Renamed ${RUN}`,
+      startTime: '09:30',
+      weeklyOffDays: [0],
+    });
+    assert.equal(sameTiming.status, 200, JSON.stringify(sameTiming.body));
+  });
+
+  it('does not mark inactive employees absent', async () => {
+    const leaver = await createEmployee(3);
+    await create('/shifts/assignments', { employeeId: leaver.id, shiftId: shift.id, effectiveFrom: '2026-04-01' });
+    await punch(leaver, '2026-04-01T09:30:00');
+    await api('delete', `/employees/${leaver.id}`);
+
+    const result = await attendanceService.calculate({ from: '2026-04-01', to: '2026-04-03', employeeId: leaver.id });
+    assert.equal(result.recordsCalculated, 1);
+  });
+
+  it('shows employees only their own attendance', async () => {
+    assert.equal((await send('get', '/me', 'EMPLOYEE')).status, 404);
+
+    await getRequiredPrisma().employee.update({
+      where: { id: employee.id },
+      data: { userId: users.EMPLOYEE.id },
+    });
+
+    const mine = await send('get', '/me', 'EMPLOYEE').query({ from: '2026-04-01', to: '2026-04-05' });
+    assert.equal(mine.status, 200);
+    assert.equal(mine.body.data.length, 5);
+    assert.ok(mine.body.data.every((row) => row.employee.id === employee.id));
+
+    const summary = await send('get', '/me/summary', 'EMPLOYEE').query({ month: '2026-04' });
+    assert.equal(summary.status, 200);
+    assert.equal(summary.body.data.totalDays, 5);
+
+    const empty = await send('get', '/me/summary', 'EMPLOYEE').query({ month: '2026-05' });
+    assert.equal(empty.status, 200);
+    assert.equal(empty.body.data.totalDays, 0);
+  });
+
+  for (const [role, { read, write }] of Object.entries({
+    HR: { read: 200, write: 200 },
+    MANAGER: { read: 200, write: 403 },
+    EMPLOYEE: { read: 403, write: 403 },
+  })) {
+    it(`gives ${role} only its own permissions`, async () => {
+      assert.equal((await send('get', '', role)).status, read);
+      assert.equal((await send('get', '/summary', role)).status, read);
+      const calculated = await send('post', '/calculate', role).send({ from: '2026-04-01', employeeId: employee.id });
+      assert.equal(calculated.status, write);
+    });
+  }
+});

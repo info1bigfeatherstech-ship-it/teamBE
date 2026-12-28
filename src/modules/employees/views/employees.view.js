@@ -49,6 +49,18 @@ function one(employee) {
     department: lookup(employee.department),
     designation: lookup(employee.designation),
     reportingManager: person(employee.reportingManager),
+    currentShift: employee.shiftAssignments?.[0]
+      ? {
+          assignmentId: employee.shiftAssignments[0].id,
+          effectiveFrom: toDateOnly(employee.shiftAssignments[0].effectiveFrom),
+          id: employee.shiftAssignments[0].shift.id,
+          name: employee.shiftAssignments[0].shift.name,
+          code: employee.shiftAssignments[0].shift.code,
+          startTime: employee.shiftAssignments[0].shift.startTime,
+          endTime: employee.shiftAssignments[0].shift.endTime,
+          crossesMidnight: employee.shiftAssignments[0].shift.crossesMidnight,
+        }
+      : null,
     user: employee.user
       ? {
           id: employee.user.id,

@@ -78,6 +78,23 @@ function readEnv() {
   };
 }
 
-const env = readEnv();
+function readAttendanceEnv() {
+  const fullDayPercent = toNumber(process.env.ATTENDANCE_FULL_DAY_PERCENT, 75);
+  const halfDayPercent = toNumber(process.env.ATTENDANCE_HALF_DAY_PERCENT, 40);
+
+  if (fullDayPercent <= 0 || fullDayPercent > 100 || halfDayPercent <= 0 || halfDayPercent >= fullDayPercent) {
+    throw new Error(
+      'ATTENDANCE_HALF_DAY_PERCENT must be above 0 and below ATTENDANCE_FULL_DAY_PERCENT, which can be at most 100'
+    );
+  }
+
+  return {
+    fullDayPercent,
+    halfDayPercent,
+    jobEnabled: toBoolean(process.env.ATTENDANCE_JOB_ENABLED, true),
+  };
+}
+
+const env = { ...readEnv(), attendance: readAttendanceEnv() };
 
 module.exports = env;

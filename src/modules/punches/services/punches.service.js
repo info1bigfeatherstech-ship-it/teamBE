@@ -1,9 +1,110 @@
 const punchesModel = require('../models/punches.model');
 const punchesConstants = require('../constants/punches.constants');
+const { officeDateOf, officeDayStart, officeDayEnd, parsePunchedAt } = require('../utils/punch-time');
+const { NotFoundError, ConflictError } = require('../../../common/errors/AppError');
+const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 
 class PunchesService {
   async getStatus() {
     return punchesModel.getStatus(punchesConstants.MODULE_NAME);
+  }
+
+  async recordPunch(payload, actor, { allowTerminal = false } = {}) {
+    if (payload.source === 'TERMINAL' && !allowTerminal) {
+      throw new ConflictError('Terminal punches must come from an office machine adapter');
+    }
+
+    const punchedAt = parsePunchedAt(payload.punchedAt);
+    if (punchedAt.getTime() > Date.now() + punchesConstants.FUTURE_PUNCH_SKEW_MS) {
+      throw new ConflictError('Punch time cannot be in the future');
+    }
+
+    const officeDate = officeDateOf(punchedAt);
+
+    const result = await punchesModel.record({
+      employeeCode: payload.employeeCode,
+      punchedAt,
+      officeDate,
+      method: payload.method,
+      source: payload.source,
+      deviceId: payload.deviceId,
+      siteId: payload.siteId,
+      vendor: payload.vendor,
+      rawEventId: payload.rawEventId,
+      recordedByUserId: actor?.id || null,
+    });
+
+    if (result.status === 'employee_missing') {
+      throw new NotFoundError('Employee not found');
+    }
+    if (result.status === 'employee_inactive') {
+      throw new ConflictError('Cannot record a punch for an inactive employee');
+    }
+    if (result.status === 'before_joining') {
+      throw new ConflictError('Punch cannot be before the employee joining date');
+    }
+    if (result.status === 'no_shift') {
+      throw new ConflictError('No shift is assigned to this employee for this punch');
+    }
+    if (result.status === 'duplicate_event') {
+      throw new ConflictError('This machine event is already recorded');
+    }
+    if (result.status === 'duplicate_punch') {
+      throw new ConflictError('This punch is already recorded');
+    }
+
+    return result.punch;
+  }
+
+  async getPunchById(id) {
+    const punch = await punchesModel.findById(id);
+    if (!punch) {
+      throw new NotFoundError('Punch not found');
+    }
+    return punch;
+  }
+
+  async listPunches(query = {}) {
+    const pagination = getPagination(query);
+    const where = {};
+
+    if (query.employeeId) {
+      where.employeeId = query.employeeId;
+    }
+    if (query.employeeCode) {
+      where.employeeCode = query.employeeCode;
+    }
+    if (query.source) {
+      where.source = query.source;
+    }
+    if (query.method) {
+      where.method = query.method;
+    }
+    if (query.from || query.to) {
+      where.punchedAt = {};
+      if (query.from) {
+        where.punchedAt.gte = officeDayStart(query.from);
+      }
+      if (query.to) {
+        where.punchedAt.lte = officeDayEnd(query.to);
+      }
+    }
+
+    const { items, total } = await punchesModel.findMany({
+      where,
+      skip: pagination.skip,
+      take: pagination.take,
+      orderBy: [{ [query.sortBy || 'punchedAt']: query.sortOrder || 'desc' }, { id: 'asc' }],
+    });
+
+    return {
+      items,
+      meta: getPaginationMeta({
+        page: pagination.page,
+        pageSize: pagination.pageSize,
+        total,
+      }),
+    };
   }
 }
 

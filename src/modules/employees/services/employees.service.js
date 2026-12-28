@@ -276,6 +276,11 @@ class EmployeesService {
       await this.assertReportingManager(payload.reportingManagerId, id);
     }
 
+    if (payload.isActive === true && !employee.isActive) {
+      await this.assertActiveDepartment(payload.departmentId || employee.departmentId);
+      await this.assertActiveDesignation(payload.designationId || employee.designationId);
+    }
+
     if (payload.email && payload.email !== employee.email && employee.userId) {
       const sameUserEmail = await usersModel.findByEmail(payload.email);
       if (sameUserEmail && sameUserEmail.id !== employee.userId) {

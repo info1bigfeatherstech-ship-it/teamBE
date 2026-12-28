@@ -44,6 +44,7 @@ model User {
   sessions                   UserSession[]
   refreshTokens              RefreshToken[]
   employee                   Employee?
+  recordedPunches            Punch[]
 
   @@index([roleId])
   @@index([isActive])
@@ -112,6 +113,9 @@ model Employee {
   user               User?          @relation(fields: [userId], references: [id], onDelete: Restrict)
   createdAt          DateTime       @default(now()) @map("created_at")
   updatedAt          DateTime       @updatedAt @map("updated_at")
+  shiftAssignments   EmployeeShiftAssignment[]
+  punches            Punch[]
+  attendanceDays     AttendanceDay[]
 
   @@index([departmentId])
   @@index([designationId])
@@ -119,6 +123,131 @@ model Employee {
   @@index([isActive])
   @@index([lastName, firstName])
   @@map("employees")
+}
+
+/// name is also unique ignoring case, through the shifts_name_lower_key index that
+/// exists only in the migration because Prisma cannot declare expression indexes.
+/// Times are India office time, stored as HH:mm. endTime earlier than startTime means the shift crosses midnight.
+model Shift {
+  id               String   @id @default(uuid()) @db.Uuid
+  name             String   @db.VarChar(80)
+  code             String   @unique @db.VarChar(50)
+  description      String?  @db.VarChar(255)
+  startTime        String   @map("start_time") @db.VarChar(5)
+  endTime          String   @map("end_time") @db.VarChar(5)
+  crossesMidnight  Boolean  @default(false) @map("crosses_midnight")
+  graceMinutes     Int      @default(0) @map("grace_minutes")
+  breakMinutes     Int      @default(0) @map("break_minutes")
+  /// 0 = Sunday, 6 = Saturday.
+  weeklyOffDays    Int[]    @default([]) @map("weekly_off_days")
+  isActive         Boolean  @default(true) @map("is_active")
+  createdAt        DateTime @default(now()) @map("created_at")
+  updatedAt        DateTime @updatedAt @map("updated_at")
+  assignments      EmployeeShiftAssignment[]
+  punches          Punch[]
+  attendanceDays   AttendanceDay[]
+
+  @@index([isActive])
+  @@map("shifts")
+}
+
+/// One open assignment per employee: effectiveTo stays null until the next assignment closes it.
+model EmployeeShiftAssignment {
+  id            String    @id @default(uuid()) @db.Uuid
+  employeeId    String    @map("employee_id") @db.Uuid
+  employee      Employee  @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  shiftId       String    @map("shift_id") @db.Uuid
+  shift         Shift     @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  effectiveFrom DateTime  @map("effective_from") @db.Date
+  effectiveTo   DateTime? @map("effective_to") @db.Date
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  @@index([employeeId, effectiveFrom])
+  @@index([shiftId])
+  @@map("employee_shift_assignments")
+}
+
+enum PunchMethod {
+  FINGERPRINT
+  FACE
+  MANUAL
+}
+
+enum PunchSource {
+  TERMINAL
+  MANUAL
+  SIMULATOR
+}
+
+/// Immutable office punch. Corrections later add a new approved record; they do not edit this row.
+/// rawEventId is unique when present, through punches_raw_event_id_key in the migration.
+model Punch {
+  id               String      @id @default(uuid()) @db.Uuid
+  employeeId       String      @map("employee_id") @db.Uuid
+  employee         Employee    @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  employeeCode     String      @map("employee_code") @db.VarChar(30)
+  punchedAt        DateTime    @map("punched_at") @db.Timestamptz(3)
+  officeDate       DateTime    @map("office_date") @db.Date
+  /// Shift date this punch was accepted against. For a night-shift checkout after midnight, this is the previous office date.
+  shiftDate        DateTime    @map("shift_date") @db.Date
+  shiftId          String      @map("shift_id") @db.Uuid
+  shift            Shift       @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  method           PunchMethod
+  source           PunchSource
+  deviceId         String?     @map("device_id") @db.VarChar(80)
+  siteId           String?     @map("site_id") @db.VarChar(80)
+  vendor           String?     @db.VarChar(40)
+  rawEventId       String?     @map("raw_event_id") @db.VarChar(80)
+  recordedByUserId String?     @map("recorded_by_user_id") @db.Uuid
+  recordedBy       User?       @relation(fields: [recordedByUserId], references: [id], onDelete: Restrict)
+  createdAt        DateTime    @default(now()) @map("created_at")
+
+  @@unique([employeeId, punchedAt, source])
+  @@index([employeeId, punchedAt])
+  @@index([employeeId, shiftDate])
+  @@index([officeDate])
+  @@index([shiftDate])
+  @@index([shiftId])
+  @@index([source])
+  @@map("punches")
+}
+
+enum AttendanceStatus {
+  PRESENT
+  HALF_DAY
+  ABSENT
+  WEEKLY_OFF
+  MISSING_PUNCH
+  IN_PROGRESS
+}
+
+/// Daily result derived from punches and the shift assigned on that date. Recalculation overwrites it.
+model AttendanceDay {
+  id                String           @id @default(uuid()) @db.Uuid
+  employeeId        String           @map("employee_id") @db.Uuid
+  employee          Employee         @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  /// Shift date in Asia/Kolkata. A night shift belongs to the date it started.
+  date              DateTime         @db.Date
+  shiftId           String           @map("shift_id") @db.Uuid
+  shift             Shift            @relation(fields: [shiftId], references: [id], onDelete: Restrict)
+  status            AttendanceStatus
+  isWeeklyOff       Boolean          @default(false) @map("is_weekly_off")
+  checkInAt         DateTime?        @map("check_in_at") @db.Timestamptz(3)
+  checkOutAt        DateTime?        @map("check_out_at") @db.Timestamptz(3)
+  punchCount        Int              @default(0) @map("punch_count")
+  scheduledMinutes  Int              @default(0) @map("scheduled_minutes")
+  workedMinutes     Int              @default(0) @map("worked_minutes")
+  lateMinutes       Int              @default(0) @map("late_minutes")
+  earlyLeaveMinutes Int              @default(0) @map("early_leave_minutes")
+  calculatedAt      DateTime         @map("calculated_at") @db.Timestamptz(3)
+  createdAt         DateTime         @default(now()) @map("created_at")
+  updatedAt         DateTime         @updatedAt @map("updated_at")
+
+  @@unique([employeeId, date])
+  @@index([date])
+  @@index([status, date])
+  @@index([shiftId])
+  @@map("attendance_days")
 }
 
 /// One row per login. Access tokens carry its id, so revoking it ends that login immediately.
