@@ -59,6 +59,18 @@ class EmployeesController {
     });
   });
 
+  linkLogin = asyncHandler(async (req, res) => {
+    const employee = await employeesService.linkLogin(
+      req.validated.params.id,
+      req.validated.body,
+      req.user
+    );
+    return success(res, {
+      message: 'User linked to employee successfully',
+      data: employeesView.one(employee),
+    });
+  });
+
   deactivate = asyncHandler(async (req, res) => {
     const employee = await employeesService.deactivateEmployee(req.validated.params.id, req.user);
     return success(res, {

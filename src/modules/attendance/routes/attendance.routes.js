@@ -21,6 +21,7 @@ router.use(authenticate);
 
 router.get('/me', validate(myListSchema), attendanceController.listOwn);
 router.get('/me/summary', validate(mySummarySchema), attendanceController.summaryOwn);
+router.get('/me/:id', validate(attendanceIdSchema), attendanceController.getOwnById);
 
 router.post('/calculate', canWrite, validate(calculateSchema), attendanceController.calculate);
 router.get('/summary', canRead, validate(summarySchema), attendanceController.summary);

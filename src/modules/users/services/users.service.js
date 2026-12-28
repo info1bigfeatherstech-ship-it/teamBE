@@ -77,6 +77,10 @@ class UsersService {
       where.roleId = query.roleId;
     }
 
+    if (typeof query.linked === 'boolean') {
+      where.employee = query.linked ? { isNot: null } : { is: null };
+    }
+
     if (query.search) {
       where.OR = [
         { email: { contains: query.search, mode: 'insensitive' } },
@@ -105,13 +109,6 @@ class UsersService {
   async updateUser(id, payload, actor) {
     const user = await this.getUserById(id);
 
-    if (payload.email && payload.email !== user.email) {
-      const existing = await usersModel.findByEmail(payload.email);
-      if (existing) {
-        throw new ConflictError(`User email '${payload.email}' already exists`);
-      }
-    }
-
     if (payload.roleId) {
       await this.assertAssignableRole(payload.roleId);
 
@@ -134,9 +131,11 @@ class UsersService {
       ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
     };
 
-    return isDeactivating
-      ? usersModel.updateByIdAndEndSessions(id, changes, SESSION_END_REASONS.USER_DEACTIVATED)
-      : usersModel.updateById(id, changes);
+    return usersModel.updateAccount(
+      id,
+      changes,
+      isDeactivating ? SESSION_END_REASONS.USER_DEACTIVATED : null
+    );
   }
 
   async resetPassword(id, { temporaryPassword }, actor) {

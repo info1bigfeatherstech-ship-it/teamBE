@@ -16,6 +16,8 @@ const {
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 const { SYSTEM_ROLE_CODES } = require('../../roles/constants/roles.constants');
 const { getRequiredPrisma } = require('../../../config/database');
+const { lockEmail } = require('../../../common/utils/email-lock');
+const { mapPrismaError } = require('../../../common/errors/prisma-error');
 
 const MAX_MANAGER_CHAIN = 50;
 
@@ -118,19 +120,33 @@ class EmployeesService {
     throw new ConflictError('Reporting manager chain is too deep');
   }
 
-  async buildUserData({ email, firstName, lastName, roleId, password }) {
+  async resolveLoginRole(roleId) {
+    if (roleId) {
+      return this.assertAssignableRole(roleId);
+    }
+    const role = await rolesModel.findByCode(SYSTEM_ROLE_CODES.EMPLOYEE);
+    if (!role || !role.isActive) {
+      throw new ConflictError('Default EMPLOYEE role is not available. Send a roleId');
+    }
+    return role;
+  }
+
+  async buildUserData({ email, firstName, lastName, roleId, password, linkHint }) {
     const existing = await usersModel.findByEmail(email);
     if (existing) {
-      throw new ConflictError(`User email '${email}' already exists`);
+      throw new ConflictError(
+        existing.employee ? `User email '${email}' already exists` : `User email '${email}' already exists. ${linkHint}`,
+        { userId: existing.id }
+      );
     }
 
-    await this.assertAssignableRole(roleId);
+    const role = await this.resolveLoginRole(roleId);
 
     return {
       email,
       firstName,
       lastName,
-      roleId,
+      roleId: role.id,
       passwordHash: await hashPassword(password),
       mustChangePassword: true,
       temporaryPasswordExpiresAt: new Date(Date.now() + env.auth.temporaryPasswordLifetimeMs),
@@ -151,11 +167,13 @@ class EmployeesService {
           lastName: payload.lastName,
           roleId: payload.login.roleId,
           password: payload.login.password,
+          linkHint: 'Create the employee without a login, then an admin can link this user',
         })
       : null;
 
     try {
       return await getRequiredPrisma().$transaction(async (tx) => {
+        await lockEmail(tx, payload.email);
         const department = await employeesModel.lockDepartment(tx, payload.departmentId);
         const designation = await employeesModel.lockDesignation(tx, payload.designationId);
 
@@ -209,7 +227,7 @@ class EmployeesService {
       if (error?.code === 'P2002') {
         throw new ConflictError('Employee code, email, or login already exists');
       }
-      throw error;
+      throw mapPrismaError(error, 'Failed to create employee');
     }
   }
 
@@ -308,20 +326,7 @@ class EmployeesService {
       ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
     };
 
-    const userChanges = employee.userId
-      ? {
-          ...(payload.firstName !== undefined ? { firstName: payload.firstName } : {}),
-          ...(payload.lastName !== undefined ? { lastName: payload.lastName } : {}),
-          ...(payload.email !== undefined ? { email: payload.email } : {}),
-          ...(payload.isActive === true ? { isActive: true } : {}),
-        }
-      : null;
-
-    return employeesModel.updateById(
-      id,
-      changes,
-      userChanges && Object.keys(userChanges).length > 0 ? userChanges : null
-    );
+    return employeesModel.updateById(id, changes);
   }
 
   async createLogin(id, { roleId, password }) {
@@ -340,18 +345,18 @@ class EmployeesService {
       lastName: employee.lastName,
       roleId,
       password,
+      linkHint: 'An admin can link this user to the employee',
     });
 
-    const result = await employeesModel.createLogin(id, user);
-    if (result.status === 'missing') {
-      throw new NotFoundError('Employee not found');
-    }
-    if (result.status === 'linked') {
-      throw new ConflictError('Employee already has a login');
-    }
+    const linked = await employeesModel.createLogin(id, user);
+    logger.info('Login created for employee', { employeeId: id, userId: linked.userId });
+    return linked;
+  }
 
-    logger.info('Login created for employee', { employeeId: id, userId: result.employee.userId });
-    return result.employee;
+  async linkLogin(id, { userId }, actor) {
+    const linked = await employeesModel.linkLogin(id, userId);
+    logger.info('User linked to employee', { employeeId: id, userId, actorId: actor.id });
+    return linked;
   }
 
   async deactivateEmployee(id, actor) {

@@ -147,12 +147,12 @@ password: Admin@12345
 
 ## Users APIs
 
-All `/users` routes require `ADMIN`.
+All `/users` routes require `ADMIN`. `POST /users` is for standalone logins and rejects an email that belongs to an employee. Name and email of a user linked to an employee are changed on the employee record.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
 | POST | `/users` | Create user |
-| GET | `/users` | List users |
+| GET | `/users` | List users (`linked=true` or `linked=false` filters by employee link) |
 | GET | `/users/:id` | Get user by id |
 | PATCH | `/users/:id` | Update user |
 | POST | `/users/:id/reset-password` | Set a temporary password and log the user out everywhere |
@@ -198,7 +198,8 @@ An employee is the HR record. A user is the login. Creating an employee can also
 | GET | `/employees` | List employees (`page`, `pageSize`, `search`, `departmentId`, `designationId`, `isActive`, `sortBy`, `sortOrder`) |
 | GET | `/employees/:id` | Get employee by id |
 | PATCH | `/employees/:id` | Update or reactivate employee |
-| POST | `/employees/:id/login` | Create a login for an employee who does not have one |
+| POST | `/employees/:id/login` | Create a login for an employee who does not have one. `roleId` defaults to `EMPLOYEE` |
+| POST | `/employees/:id/login/link` | Link an existing user with the same email (`ADMIN` only) |
 | DELETE | `/employees/:id` | Deactivate employee and the linked login |
 
 Department and designation must be active. A department or designation with active employees cannot be deactivated.
@@ -242,16 +243,17 @@ A shift assignment cannot start on or before a date that already has punches.
 
 `ADMIN` and `HR` can calculate attendance. `MANAGER` can read it. Any login linked to an employee can read its own attendance.
 
-Attendance is recalculated whenever a punch is recorded, and an hourly job closes the last three days. The first punch is check-in and the last is check-out. Break is deducted when the employee stayed at least half of the shift. A full day needs `ATTENDANCE_FULL_DAY_PERCENT` (75) of scheduled minutes and a half day needs `ATTENDANCE_HALF_DAY_PERCENT` (40). A shift that has not ended stays `IN_PROGRESS`.
+Attendance is recalculated whenever a punch is recorded, and an hourly job closes the last three days. The first punch is check-in. While the shift is running, `checkOutAt` stays `null` and the latest punch is shown in `lastPunchAt`. After the shift ends, the last punch becomes check-out and `isFinalized` becomes `true`. A job every 5 minutes finalizes ended shifts, and reads finalize them too. Summary time totals include only finalized days. Break is deducted when the employee stayed at least half of the shift. A full day needs `ATTENDANCE_FULL_DAY_PERCENT` (75) of scheduled minutes and a half day needs `ATTENDANCE_HALF_DAY_PERCENT` (40). A shift that has not ended stays `IN_PROGRESS`.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
 | POST | `/attendance/calculate` | Calculate up to 31 days (`from`, `to`, `employeeId` or `departmentId`) |
 | GET | `/attendance` | List days (`employeeId`, `departmentId`, `status`, `from`, `to`) |
 | GET | `/attendance/summary` | Totals per employee (`month` or `from` and `to`) |
-| GET | `/attendance/:id` | Get one attendance day |
+| GET | `/attendance/:id` | Get one attendance day with its punch timeline |
 | GET | `/attendance/me` | Own attendance days |
 | GET | `/attendance/me/summary` | Own attendance totals |
+| GET | `/attendance/me/:id` | Own attendance day with its punch timeline |
 
 ## Validation errors
 

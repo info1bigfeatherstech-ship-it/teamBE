@@ -1,6 +1,7 @@
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
-const { ConflictError } = require('../../../common/errors/AppError');
+const { ConflictError, NotFoundError } = require('../../../common/errors/AppError');
+const { lockEmail } = require('../../../common/utils/email-lock');
 const { revokeUserSessions } = require('../../../common/security/session');
 const { todayInCompany, toDateOnly } = require('../../shifts/utils/shift-time');
 
@@ -145,24 +146,16 @@ class EmployeesModel {
     }
   }
 
-  async createWithOptionalUser({ employee, user }) {
+  async updateById(id, data) {
     try {
       return await this.db.$transaction(async (tx) => {
-        const createdUser = user ? await tx.user.create({ data: user }) : null;
-        return tx.employee.create({
-          data: { ...employee, userId: createdUser?.id || null },
-          include: employeeInclude(),
-        });
-      });
-    } catch (error) {
-      throw mapWriteError(error, 'Failed to create employee');
-    }
-  }
-
-  async updateById(id, data, userChanges) {
-    try {
-      return await this.db.$transaction(async (tx) => {
+        if (data.email !== undefined) {
+          await lockEmail(tx, data.email);
+        }
         const locked = await this.lockEmployee(tx, id);
+        if (!locked) {
+          throw new NotFoundError('Employee not found');
+        }
 
         if (locked && data.dateOfJoining) {
           const earlier = await tx.employeeShiftAssignment.findFirst({
@@ -197,9 +190,17 @@ class EmployeesModel {
           include: employeeInclude(),
         });
 
-        if (userChanges && employee.userId) {
-          await tx.user.update({ where: { id: employee.userId }, data: userChanges });
-          return tx.employee.findUnique({ where: { id }, include: employeeInclude() });
+        if (employee.userId) {
+          const userChanges = {
+            ...(data.firstName !== undefined ? { firstName: employee.firstName } : {}),
+            ...(data.lastName !== undefined ? { lastName: employee.lastName } : {}),
+            ...(data.email !== undefined ? { email: employee.email } : {}),
+            ...(data.isActive === true && !locked.isActive ? { isActive: true } : {}),
+          };
+          if (Object.keys(userChanges).length > 0) {
+            await tx.user.update({ where: { id: employee.userId }, data: userChanges });
+            return tx.employee.findUnique({ where: { id }, include: employeeInclude() });
+          }
         }
 
         return employee;
@@ -209,27 +210,96 @@ class EmployeesModel {
     }
   }
 
+  async lockEmployeeForLogin(tx, employeeId, action = 'creating') {
+    const locked = await this.lockEmployee(tx, employeeId);
+    if (!locked) {
+      throw new NotFoundError('Employee not found');
+    }
+    if (locked.userId) {
+      throw new ConflictError('Employee already has a login');
+    }
+    if (!locked.isActive) {
+      throw new ConflictError(`Activate the employee before ${action} a login`);
+    }
+    return tx.employee.findUnique({
+      where: { id: employeeId },
+      select: { id: true, email: true, firstName: true, lastName: true },
+    });
+  }
+
   async createLogin(employeeId, userData) {
     try {
       return await this.db.$transaction(async (tx) => {
-        const locked = await this.lockEmployee(tx, employeeId);
-        if (!locked) {
-          return { status: 'missing' };
-        }
-        if (locked.userId) {
-          return { status: 'linked' };
-        }
-
-        const user = await tx.user.create({ data: userData });
-        const employee = await tx.employee.update({
+        const current = await this.lockEmployeeForLogin(tx, employeeId);
+        const user = await tx.user.create({
+          data: {
+            ...userData,
+            email: current.email,
+            firstName: current.firstName,
+            lastName: current.lastName,
+          },
+        });
+        return tx.employee.update({
           where: { id: employeeId },
           data: { userId: user.id },
           include: employeeInclude(),
         });
-        return { status: 'ok', employee };
       });
     } catch (error) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('A user with this employee email already exists. Link that user instead');
+      }
       throw mapWriteError(error, 'Failed to create employee login');
+    }
+  }
+
+  /** Attaches an existing standalone user whose email matches the employee. */
+  async linkLogin(employeeId, userId) {
+    try {
+      return await this.db.$transaction(async (tx) => {
+        const current = await this.lockEmployeeForLogin(tx, employeeId, 'linking');
+        const [lockedUser] = await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+        if (!lockedUser) {
+          throw new NotFoundError('User not found');
+        }
+        const user = await tx.user.findUnique({
+          where: { id: userId },
+          select: {
+            email: true,
+            isActive: true,
+            role: { select: { isActive: true } },
+            employee: { select: { employeeCode: true } },
+          },
+        });
+
+        if (user.employee) {
+          throw new ConflictError(`This user is already linked to employee ${user.employee.employeeCode}`);
+        }
+        if (!user.isActive) {
+          throw new ConflictError('Activate the user before linking it to an employee');
+        }
+        if (!user.role.isActive) {
+          throw new ConflictError('Assign an active role to the user before linking it');
+        }
+        if (user.email.toLowerCase() !== current.email.toLowerCase()) {
+          throw new ConflictError('User email must match the employee email to link them');
+        }
+
+        await tx.user.update({
+          where: { id: userId },
+          data: { email: current.email, firstName: current.firstName, lastName: current.lastName },
+        });
+        return tx.employee.update({
+          where: { id: employeeId },
+          data: { userId },
+          include: employeeInclude(),
+        });
+      });
+    } catch (error) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('This user is already linked to an employee');
+      }
+      throw mapWriteError(error, 'Failed to link user to employee');
     }
   }
 

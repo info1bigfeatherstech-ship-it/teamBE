@@ -5,7 +5,7 @@ const { scheduleAttendanceClose } = require('./attendance/attendance-close.job')
  * Background jobs registry.
  */
 function registerJobs() {
-  return [scheduleSessionCleanup(), scheduleAttendanceClose()].filter(Boolean);
+  return [scheduleSessionCleanup(), ...scheduleAttendanceClose()];
 }
 
 module.exports = {

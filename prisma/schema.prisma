@@ -233,7 +233,11 @@ model AttendanceDay {
   status            AttendanceStatus
   isWeeklyOff       Boolean          @default(false) @map("is_weekly_off")
   checkInAt         DateTime?        @map("check_in_at") @db.Timestamptz(3)
+  /// Set only after the shift has ended.
   checkOutAt        DateTime?        @map("check_out_at") @db.Timestamptz(3)
+  lastPunchAt       DateTime?        @map("last_punch_at") @db.Timestamptz(3)
+  shiftEndsAt       DateTime         @map("shift_ends_at") @db.Timestamptz(3)
+  isFinalized       Boolean          @default(false) @map("is_finalized")
   punchCount        Int              @default(0) @map("punch_count")
   scheduledMinutes  Int              @default(0) @map("scheduled_minutes")
   workedMinutes     Int              @default(0) @map("worked_minutes")
@@ -246,6 +250,7 @@ model AttendanceDay {
   @@unique([employeeId, date])
   @@index([date])
   @@index([status, date])
+  @@index([isFinalized, shiftEndsAt])
   @@index([shiftId])
   @@map("attendance_days")
 }

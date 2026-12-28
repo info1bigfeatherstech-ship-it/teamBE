@@ -4,39 +4,57 @@ const attendanceService = require('../../modules/attendance/services/attendance.
 const { todayInCompany, addDays } = require('../../modules/shifts/utils/shift-time');
 
 const HOUR_MS = 60 * 60 * 1000;
+const FINALIZE_INTERVAL_MS = 5 * 60 * 1000;
 // Covers yesterday's night shift and any day missed while the server was down briefly.
 const LOOKBACK_DAYS = 2;
 
-let running = false;
-
-async function runAttendanceClose(now = new Date()) {
-  if (running) {
-    return null;
-  }
-  running = true;
-  try {
-    const today = todayInCompany(now);
-    return await attendanceService.calculate({ from: addDays(today, -LOOKBACK_DAYS), to: today }, now);
-  } catch (error) {
-    logger.error('Attendance close job failed', { reason: error.message, stack: error.stack });
-    return null;
-  } finally {
-    running = false;
-  }
+function guarded(name, task) {
+  let running = false;
+  return async function run() {
+    if (running) {
+      return null;
+    }
+    running = true;
+    try {
+      return await task();
+    } catch (error) {
+      logger.error(`${name} failed`, { reason: error.message, stack: error.stack });
+      return null;
+    } finally {
+      running = false;
+    }
+  };
 }
 
-/** Runs at startup and hourly. Safe on several instances because each day is upserted under a row lock. */
+const runAttendanceClose = guarded('Attendance close job', () => {
+  const today = todayInCompany();
+  return attendanceService.calculate({ from: addDays(today, -LOOKBACK_DAYS), to: today });
+});
+
+const runAttendanceFinalize = guarded('Attendance finalize job', async () => {
+  const result = await attendanceService.finalizeEndedShifts();
+  if (result.finalized > 0 || result.failed > 0) {
+    logger.info('Attendance finalization finished', result);
+  }
+  return result;
+});
+
+/** Safe on several instances because each day is upserted under an employee row lock. */
 function scheduleAttendanceClose() {
   if (!env.attendance.jobEnabled) {
-    return null;
+    return [];
   }
-  runAttendanceClose();
-  const timer = setInterval(runAttendanceClose, HOUR_MS);
-  timer.unref();
-  return timer;
+  runAttendanceClose().then(runAttendanceFinalize);
+  const timers = [
+    setInterval(runAttendanceClose, HOUR_MS),
+    setInterval(runAttendanceFinalize, FINALIZE_INTERVAL_MS),
+  ];
+  timers.forEach((timer) => timer.unref());
+  return timers;
 }
 
 module.exports = {
   runAttendanceClose,
+  runAttendanceFinalize,
   scheduleAttendanceClose,
 };

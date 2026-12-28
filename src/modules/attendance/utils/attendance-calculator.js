@@ -1,7 +1,11 @@
 const env = require('../../../config/env');
 const { shiftLengthMinutes, weekdayOf, toDateOnly, addDays } = require('../../shifts/utils/shift-time');
 const { officeDayStart } = require('../../punches/utils/punch-time');
-const { ATTENDANCE_STATUS, REPEAT_PUNCH_WINDOW_MS } = require('../constants/attendance.constants');
+const {
+  ATTENDANCE_STATUS,
+  PUNCH_TIMELINE_TYPE,
+  REPEAT_PUNCH_WINDOW_MS,
+} = require('../constants/attendance.constants');
 
 const MINUTE_MS = 60 * 1000;
 const DAY_MS = 24 * 60 * MINUTE_MS;
@@ -36,11 +40,47 @@ function monthRange(month) {
   return { from, to: `${month}-${String(lastDay).padStart(2, '0')}` };
 }
 
-function workedMinutesFor(checkInAt, checkOutAt, shift, length) {
-  if (!checkOutAt) {
+/** The last punch, unless it is only a repeat of the first one. */
+function findLastDistinctPunch(times) {
+  const first = times[0];
+  const last = times[times.length - 1];
+  return first && last.getTime() - first.getTime() >= REPEAT_PUNCH_WINDOW_MS ? last : null;
+}
+
+/**
+ * Lists the day's punches in order. Machines do not say whether a punch is in or out,
+ * so only the first and last punches get a role. The last punch becomes CHECK_OUT
+ * only after the shift has ended.
+ */
+function buildPunchTimeline(punches, { isFinalized = false } = {}) {
+  const sorted = punches
+    .map((punch) => ({ ...punch, punchedAt: new Date(punch.punchedAt) }))
+    .sort((a, b) => a.punchedAt - b.punchedAt);
+  const lastPunchAt = findLastDistinctPunch(sorted.map((punch) => punch.punchedAt));
+
+  return sorted.map((punch, index) => {
+    let type = PUNCH_TIMELINE_TYPE.MIDDLE;
+    if (index === 0) {
+      type = PUNCH_TIMELINE_TYPE.CHECK_IN;
+    } else if (lastPunchAt && index === sorted.length - 1) {
+      type = isFinalized ? PUNCH_TIMELINE_TYPE.CHECK_OUT : PUNCH_TIMELINE_TYPE.LATEST;
+    }
+    return {
+      punchId: punch.id,
+      punchedAt: punch.punchedAt,
+      type,
+      gapMinutes: index === 0 ? null : minutesBetween(sorted[index - 1].punchedAt, punch.punchedAt),
+      method: punch.method,
+      source: punch.source,
+    };
+  });
+}
+
+function workedMinutesFor(checkInAt, lastPunchAt, shift, length) {
+  if (!lastPunchAt) {
     return 0;
   }
-  const span = minutesBetween(checkInAt, checkOutAt);
+  const span = minutesBetween(checkInAt, lastPunchAt);
   // Break is taken only when the employee stayed at least half of the shift.
   const deductBreak = span >= length / 2 && span > shift.breakMinutes;
   return deductBreak ? span - shift.breakMinutes : span;
@@ -61,16 +101,15 @@ function calculateAttendanceDay({ date, shift, punches, now = new Date(), policy
 
   const times = punches.map((punch) => new Date(punch.punchedAt)).sort((a, b) => a - b);
   const checkInAt = times[0] || null;
-  const last = times[times.length - 1] || null;
-  const checkOutAt =
-    checkInAt && last.getTime() - checkInAt.getTime() >= REPEAT_PUNCH_WINDOW_MS ? last : null;
+  const lastDistinctPunchAt = findLastDistinctPunch(times);
 
   if (!checkInAt && now < start) {
     return null;
   }
 
-  const workedMinutes = workedMinutesFor(checkInAt, checkOutAt, shift, length);
+  const workedMinutes = workedMinutesFor(checkInAt, lastDistinctPunchAt, shift, length);
   const shiftOver = now >= end;
+  const checkOutAt = shiftOver ? lastDistinctPunchAt : null;
 
   let lateMinutes = 0;
   let earlyLeaveMinutes = 0;
@@ -78,7 +117,7 @@ function calculateAttendanceDay({ date, shift, punches, now = new Date(), policy
     const late = minutesBetween(start, checkInAt);
     lateMinutes = late > shift.graceMinutes ? late : 0;
   }
-  if (!isWeeklyOff && checkOutAt && shiftOver) {
+  if (!isWeeklyOff && checkOutAt) {
     earlyLeaveMinutes = Math.max(minutesBetween(checkOutAt, end), 0);
   }
 
@@ -105,6 +144,9 @@ function calculateAttendanceDay({ date, shift, punches, now = new Date(), policy
     isWeeklyOff,
     checkInAt,
     checkOutAt,
+    lastPunchAt: times[times.length - 1] || null,
+    shiftEndsAt: end,
+    isFinalized: shiftOver,
     punchCount: times.length,
     scheduledMinutes: isWeeklyOff ? 0 : scheduledMinutes,
     workedMinutes,
@@ -116,6 +158,7 @@ function calculateAttendanceDay({ date, shift, punches, now = new Date(), policy
 
 module.exports = {
   calculateAttendanceDay,
+  buildPunchTimeline,
   shiftWindow,
   daysInRange,
   eachDate,

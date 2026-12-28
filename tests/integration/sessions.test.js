@@ -327,7 +327,7 @@ describe('Sessions and passwords', () => {
     mock.method(usersModel, 'findById', async () => lastAdmin);
     mock.method(usersModel, 'countActiveAdmins', async () => 1);
     mock.method(rolesModel, 'findById', async () => ({ id: 'hr', isActive: true }));
-    const update = mock.method(usersModel, 'updateById', async () => lastAdmin);
+    const update = mock.method(usersModel, 'updateAccount', async () => lastAdmin);
 
     await assert.rejects(usersService.updateUser('a', { roleId: 'hr' }, { id: 'a' }), {
       statusCode: 403,

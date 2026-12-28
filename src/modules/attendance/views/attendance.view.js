@@ -29,6 +29,10 @@ function one(record) {
     checkOutAt: record.checkOutAt,
     checkInTime: record.checkInAt ? officeTimeOf(record.checkInAt) : null,
     checkOutTime: record.checkOutAt ? officeTimeOf(record.checkOutAt) : null,
+    lastPunchAt: record.lastPunchAt,
+    lastPunchTime: record.lastPunchAt ? officeTimeOf(record.lastPunchAt) : null,
+    shiftEndsAt: record.shiftEndsAt,
+    isFinalized: record.isFinalized,
     punchCount: record.punchCount,
     scheduledMinutes: record.scheduledMinutes,
     workedMinutes: record.workedMinutes,
@@ -37,6 +41,21 @@ function one(record) {
     employee: employee(record.employee),
     shift: record.shift || null,
     calculatedAt: record.calculatedAt,
+  };
+}
+
+function detail(record) {
+  return {
+    ...one(record),
+    punchTimeline: record.punchTimeline.map((entry) => ({
+      punchId: entry.punchId,
+      punchedAt: entry.punchedAt,
+      time: officeTimeOf(entry.punchedAt),
+      type: entry.type,
+      gapMinutes: entry.gapMinutes,
+      method: entry.method,
+      source: entry.source,
+    })),
   };
 }
 
@@ -65,6 +84,7 @@ function status(payload) {
 
 module.exports = {
   one,
+  detail,
   many,
   summary,
   summaries,

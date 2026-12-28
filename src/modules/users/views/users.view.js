@@ -21,6 +21,8 @@ function one(user) {
           code: user.role.code,
         }
       : null,
+    // Auth responses do not load the employee relation.
+    ...(user.employee !== undefined ? { employee: user.employee } : {}),
   };
 }
 

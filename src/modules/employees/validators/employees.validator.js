@@ -32,7 +32,12 @@ const employeeCodeSchema = z
     'Employee code must be 2-30 characters and contain only A-Z, 0-9, underscore, and hyphen'
   );
 
-const emailSchema = z.string().trim().email('Valid email is required').toLowerCase();
+const emailSchema = z
+  .string()
+  .trim()
+  .email('Valid email is required')
+  .max(160, 'Email must be at most 160 characters')
+  .toLowerCase();
 
 const phoneSchema = z
   .string()
@@ -58,7 +63,7 @@ const dateOfJoiningSchema = z
 const uuidSchema = (label) => z.string().uuid(`${label} must be a valid UUID`);
 
 const loginSchema = z.object({
-  roleId: uuidSchema('Role id'),
+  roleId: uuidSchema('Role id').optional(),
   password: z.string().regex(PASSWORD_REGEX, 'Password must be 8-72 chars with upper, lower, and number'),
 });
 
@@ -108,6 +113,14 @@ const createLoginSchema = z.object({
   query: z.object({}).optional(),
 });
 
+const linkLoginSchema = z.object({
+  body: z.object({
+    userId: uuidSchema('User id'),
+  }),
+  params: employeeIdParamSchema,
+  query: z.object({}).optional(),
+});
+
 const employeeIdSchema = z.object({
   body: z.object({}).optional(),
   params: employeeIdParamSchema,
@@ -136,6 +149,7 @@ module.exports = {
   createEmployeeSchema,
   updateEmployeeSchema,
   createLoginSchema,
+  linkLoginSchema,
   employeeIdSchema,
   listEmployeesSchema,
 };

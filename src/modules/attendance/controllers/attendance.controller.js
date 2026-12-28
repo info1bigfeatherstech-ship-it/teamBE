@@ -57,11 +57,19 @@ class AttendanceController {
     });
   });
 
+  getOwnById = asyncHandler(async (req, res) => {
+    const record = await attendanceService.getOwnById(req.user, req.validated.params.id);
+    return success(res, {
+      message: 'Your attendance record fetched successfully',
+      data: attendanceView.detail(record),
+    });
+  });
+
   getById = asyncHandler(async (req, res) => {
     const record = await attendanceService.getById(req.validated.params.id);
     return success(res, {
       message: 'Attendance record fetched successfully',
-      data: attendanceView.one(record),
+      data: attendanceView.detail(record),
     });
   });
 }

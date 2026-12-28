@@ -11,7 +11,7 @@ const passwordSchema = z
 
 const createUserSchema = z.object({
   body: z.object({
-    email: z.string().trim().email().toLowerCase(),
+    email: z.string().trim().email().max(160, 'Email must be at most 160 characters').toLowerCase(),
     password: passwordSchema,
     firstName: z.string().trim().min(2).max(80),
     lastName: z.string().trim().min(2).max(80),
@@ -24,7 +24,7 @@ const createUserSchema = z.object({
 const updateUserSchema = z.object({
   body: z
     .object({
-      email: z.string().trim().email().toLowerCase().optional(),
+      email: z.string().trim().email().max(160, 'Email must be at most 160 characters').toLowerCase().optional(),
       firstName: z.string().trim().min(2).max(80).optional(),
       lastName: z.string().trim().min(2).max(80).optional(),
       roleId: z.string().uuid().optional(),
@@ -59,6 +59,10 @@ const listUsersSchema = z.object({
     pageSize: z.coerce.number().int().min(1).max(100).optional(),
     search: z.string().trim().max(80).optional(),
     roleId: z.string().uuid().optional(),
+    linked: z
+      .enum(['true', 'false'])
+      .optional()
+      .transform((value) => (value === undefined ? undefined : value === 'true')),
     isActive: z
       .enum(['true', 'false'])
       .optional()

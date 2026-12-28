@@ -247,6 +247,146 @@ describe('Employees API', () => {
     assert.equal((await send('get', `/${employee.id}`)).status, 200);
   });
 
+  function users(method, path = '') {
+    return request(app)[method](`/api/v1/users${path}`).set(authHeader(tokens.ADMIN));
+  }
+
+  async function createUser(email, overrides = {}) {
+    const response = await users('post').send({
+      email,
+      password: TEMPORARY_PASSWORD,
+      firstName: 'Standalone',
+      lastName: 'Account',
+      roleId: employeeRoleId,
+      ...overrides,
+    });
+    assert.equal(response.status, 201, JSON.stringify(response.body));
+    userIds.push(response.body.data.id);
+    return response.body.data;
+  }
+
+  it('defaults the login role to EMPLOYEE', async () => {
+    const together = await createEmployee({ login: { password: TEMPORARY_PASSWORD } });
+    assert.equal(together.user.role.code, 'EMPLOYEE');
+
+    const later = await createEmployee();
+    const response = await send('post', `/${later.id}/login`, 'HR').send({ password: TEMPORARY_PASSWORD });
+    assert.equal(response.status, 201, JSON.stringify(response.body));
+    assert.equal(response.body.data.user.role.code, 'EMPLOYEE');
+
+    const other = await createEmployee();
+    const unknownRole = await send('post', `/${other.id}/login`).send({
+      roleId: UNKNOWN_ID,
+      password: TEMPORARY_PASSWORD,
+    });
+    assert.equal(unknownRole.status, 404);
+  });
+
+  it('does not create a standalone user with an employee email', async () => {
+    const employee = await createEmployee();
+    const blocked = await users('post').send({
+      email: employee.email.toUpperCase(),
+      password: TEMPORARY_PASSWORD,
+      firstName: 'Rahul',
+      lastName: 'Sharma',
+      roleId: employeeRoleId,
+    });
+    assert.equal(blocked.status, 409);
+    assert.match(blocked.body.message, /\/employees\/.+\/login/);
+
+    const user = await createUser(`free.${RUN}@teamcentro.local`.toLowerCase());
+    const moved = await users('patch', `/${user.id}`).send({ email: employee.email });
+    assert.equal(moved.status, 409);
+  });
+
+  it('lets an admin link an existing user with the same email', async () => {
+    const email = `link.${RUN}@teamcentro.local`.toLowerCase();
+    const user = await createUser(email);
+    assert.equal(user.employee, null);
+
+    const withLogin = await send('post', '').send(
+      uniqueEmployee({ email, login: { password: TEMPORARY_PASSWORD } })
+    );
+    assert.equal(withLogin.status, 409);
+
+    const employee = await createEmployee({ email });
+    const conflict = await send('post', `/${employee.id}/login`).send({ password: TEMPORARY_PASSWORD });
+    assert.equal(conflict.status, 409);
+    assert.match(conflict.body.message, /link/);
+
+    const path = `/${employee.id}/login/link`;
+    assert.equal((await send('post', path, 'HR').send({ userId: user.id })).status, 403);
+    assert.equal((await send('post', path).send({ userId: 'nope' })).status, 422);
+    assert.equal((await send('post', path).send({ userId: UNKNOWN_ID })).status, 404);
+    assert.equal((await send('post', `/${UNKNOWN_ID}/login/link`).send({ userId: user.id })).status, 404);
+
+    const stranger = await createUser(`stranger.${RUN}@teamcentro.local`.toLowerCase());
+    assert.equal((await send('post', path).send({ userId: stranger.id })).status, 409);
+
+    await users('delete', `/${user.id}`);
+    assert.equal((await send('post', path).send({ userId: user.id })).status, 409);
+    await users('patch', `/${user.id}`).send({ isActive: true });
+
+    const unlinked = await users('get').query({ search: email, linked: 'false' });
+    assert.equal(unlinked.body.data.length, 1);
+
+    const results = await Promise.all([
+      send('post', path).send({ userId: user.id }),
+      send('post', path).send({ userId: user.id }),
+    ]);
+    assert.deepEqual(results.map((result) => result.status).sort(), [200, 409]);
+
+    const linked = (await users('get', `/${user.id}`)).body.data;
+    assert.equal(linked.employee.id, employee.id);
+    assert.equal(linked.firstName, employee.firstName);
+    assert.equal(linked.lastName, employee.lastName);
+    assert.equal((await users('get').query({ search: email, linked: 'false' })).body.data.length, 0);
+    assert.equal((await users('get').query({ search: email, linked: 'true' })).body.data.length, 1);
+
+    const another = await createEmployee();
+    assert.equal((await send('post', `/${another.id}/login/link`).send({ userId: user.id })).status, 409);
+
+    const session = await login(app, email, TEMPORARY_PASSWORD);
+    const changed = await request(app)
+      .post('/api/v1/auth/change-password')
+      .set(authHeader(session.body.data.accessToken))
+      .send({ currentPassword: TEMPORARY_PASSWORD, newPassword: 'Changed@12345' });
+    assert.equal(changed.status, 200, JSON.stringify(changed.body));
+    const fresh = await login(app, email, 'Changed@12345');
+    const own = await request(app).get('/api/v1/attendance/me').set(authHeader(fresh.body.data.accessToken));
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+  });
+
+  it('keeps linked user identity on the employee record', async () => {
+    const employee = await createEmployee({ login: { password: TEMPORARY_PASSWORD } });
+    const path = `/${employee.user.id}`;
+
+    assert.equal((await users('patch', path).send({ firstName: 'Changed' })).status, 409);
+    assert.equal((await users('patch', path).send({ lastName: 'Changed' })).status, 409);
+    assert.equal((await users('patch', path).send({ email: `x.${RUN}@teamcentro.local` })).status, 409);
+
+    const managerRole = await getRequiredPrisma().role.findUnique({ where: { code: 'MANAGER' } });
+    const resubmitted = await users('patch', path).send({
+      email: employee.email,
+      firstName: employee.firstName,
+      lastName: employee.lastName,
+      roleId: managerRole.id,
+    });
+    assert.equal(resubmitted.status, 200, JSON.stringify(resubmitted.body));
+    assert.equal(resubmitted.body.data.role.code, 'MANAGER');
+
+    await users('delete', path);
+    const stillActive = await send('patch', `/${employee.id}`).send({ isActive: true });
+    assert.equal(stillActive.body.data.user.isActive, false);
+    assert.equal((await users('patch', path).send({ isActive: true })).status, 200);
+
+    await send('delete', `/${employee.id}`);
+    assert.equal((await users('patch', path).send({ isActive: true })).status, 409);
+    const restored = await send('patch', `/${employee.id}`).send({ isActive: true });
+    assert.equal(restored.status, 200);
+    assert.equal(restored.body.data.user.isActive, true);
+  });
+
   it('blocks deactivating a department or designation that still has active employees', async () => {
     await createEmployee();
 

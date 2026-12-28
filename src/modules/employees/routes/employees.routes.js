@@ -6,6 +6,7 @@ const {
   createEmployeeSchema,
   updateEmployeeSchema,
   createLoginSchema,
+  linkLoginSchema,
   employeeIdSchema,
   listEmployeesSchema,
 } = require('../validators/employees.validator');
@@ -23,6 +24,7 @@ router.get('/:id', canRead, validate(employeeIdSchema), employeesController.getB
 router.post('/', canWrite, validate(createEmployeeSchema), employeesController.create);
 router.patch('/:id', canWrite, validate(updateEmployeeSchema), employeesController.update);
 router.post('/:id/login', canWrite, validate(createLoginSchema), employeesController.createLogin);
+router.post('/:id/login/link', authorize('ADMIN'), validate(linkLoginSchema), employeesController.linkLogin);
 router.delete('/:id', canWrite, validate(employeeIdSchema), employeesController.deactivate);
 
 module.exports = router;

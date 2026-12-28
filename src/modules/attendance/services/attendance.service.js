@@ -1,12 +1,20 @@
 const attendanceModel = require('../models/attendance.model');
 const attendanceConstants = require('../constants/attendance.constants');
-const { daysInRange, monthRange } = require('../utils/attendance-calculator');
+const { daysInRange, monthRange, buildPunchTimeline } = require('../utils/attendance-calculator');
 const { todayInCompany, toDateOnly, addDays } = require('../../shifts/utils/shift-time');
 const { NotFoundError, ValidationError, ConflictError } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 const logger = require('../../../config/logger');
 
-const { ATTENDANCE_STATUS, ATTENDANCE_STATUSES, MAX_CALCULATE_DAYS, MAX_QUERY_DAYS } = attendanceConstants;
+const {
+  ATTENDANCE_STATUS,
+  ATTENDANCE_STATUSES,
+  MAX_CALCULATE_DAYS,
+  MAX_QUERY_DAYS,
+  FINALIZE_BATCH_SIZE,
+  FINALIZE_MAX_PER_RUN,
+  READ_FINALIZE_LIMIT,
+} = attendanceConstants;
 
 function fieldError(field, message) {
   return new ValidationError('Validation failed', { formErrors: [], fieldErrors: { [field]: [message] } });
@@ -41,6 +49,8 @@ function emptySummary(employee) {
     employee,
     counts: Object.fromEntries(ATTENDANCE_STATUSES.map((status) => [status, 0])),
     totalDays: 0,
+    finalizedDays: 0,
+    pendingDays: 0,
     presentDays: 0,
     lateDays: 0,
     weeklyOffWorkedDays: 0,
@@ -55,8 +65,14 @@ function buildSummaries({ employees, groups, lateDays, weeklyOffWorked }) {
 
   for (const group of groups) {
     const summary = byEmployee.get(group.employeeId);
-    summary.counts[group.status] = group._count._all;
+    summary.counts[group.status] += group._count._all;
     summary.totalDays += group._count._all;
+    // A running shift is provisional, so time totals use only finished days.
+    if (!group.isFinalized) {
+      summary.pendingDays += group._count._all;
+      continue;
+    }
+    summary.finalizedDays += group._count._all;
     summary.workedMinutes += group._sum.workedMinutes || 0;
     summary.lateMinutes += group._sum.lateMinutes || 0;
     summary.earlyLeaveMinutes += group._sum.earlyLeaveMinutes || 0;
@@ -80,11 +96,11 @@ class AttendanceService {
     return attendanceModel.getStatus(attendanceConstants.MODULE_NAME);
   }
 
-  async calculate({ from, to = from, employeeId, departmentId }, now = new Date()) {
+  async calculate({ from, to = from, employeeId, departmentId }, now) {
     if (from > to) {
       throw fieldError('from', 'from cannot be after to');
     }
-    if (to > todayInCompany(now)) {
+    if (to > todayInCompany(now || new Date())) {
       throw fieldError('to', 'Attendance cannot be calculated for a future date');
     }
     if (daysInRange(from, to) > MAX_CALCULATE_DAYS) {
@@ -137,12 +153,87 @@ class AttendanceService {
     };
   }
 
-  async getById(id) {
-    const record = await attendanceModel.findById(id);
-    if (!record) {
+  /** Closes attendance days whose shift has ended since they were last calculated. */
+  async finalizeEndedShifts({ now, where = {}, limit = FINALIZE_MAX_PER_RUN } = {}) {
+    const clock = now || new Date();
+    let finalized = 0;
+    let failed = 0;
+    let seen = 0;
+    let afterId;
+
+    while (seen < limit) {
+      const take = Math.min(FINALIZE_BATCH_SIZE, limit - seen);
+      const due = await attendanceModel.findDueForFinalization({ now: clock, take, where, afterId });
+      if (due.length === 0) {
+        break;
+      }
+      seen += due.length;
+      afterId = due[due.length - 1].id;
+
+      const byEmployee = new Map();
+      for (const row of due) {
+        if (!byEmployee.has(row.employeeId)) {
+          byEmployee.set(row.employeeId, []);
+        }
+        byEmployee.get(row.employeeId).push(row.date);
+      }
+
+      for (const [employeeId, dates] of byEmployee) {
+        try {
+          const result = await attendanceModel.finalizeEmployeeDays(employeeId, dates, now);
+          finalized += result.finalized;
+          if (result.pending > 0) {
+            failed += result.pending;
+            logger.warn('Attendance days could not be finalized', { employeeId, pending: result.pending });
+          }
+        } catch (error) {
+          failed += dates.length;
+          logger.error('Attendance finalization failed', {
+            employeeId,
+            days: dates.length,
+            reason: error.message,
+          });
+        }
+      }
+
+      if (due.length < take) {
+        break;
+      }
+    }
+    return { finalized, failed };
+  }
+
+  /** Brings ended shifts up to date before a read. A failure here does not block the read. */
+  async refreshEndedShifts(where) {
+    try {
+      await this.finalizeEndedShifts({ where, limit: READ_FINALIZE_LIMIT });
+    } catch (error) {
+      logger.error('Attendance refresh before read failed', { reason: error.message });
+    }
+  }
+
+  async loadDetail(id, ownerId) {
+    let detail = await attendanceModel.findDetailById(id);
+    // Another employee's record is reported as missing so ids cannot be probed.
+    if (!detail || (ownerId && detail.record.employeeId !== ownerId)) {
       throw new NotFoundError('Attendance record not found');
     }
-    return record;
+    if (!detail.record.isFinalized && detail.record.shiftEndsAt <= new Date()) {
+      await this.refreshEndedShifts({ id });
+      detail = await attendanceModel.findDetailById(id);
+      if (!detail) {
+        throw new NotFoundError('Attendance record not found');
+      }
+    }
+    const { record, punches } = detail;
+    return {
+      ...record,
+      punchTimeline: buildPunchTimeline(punches, { isFinalized: record.isFinalized }),
+    };
+  }
+
+  async getById(id) {
+    return this.loadDetail(id);
   }
 
   async list(query = {}) {
@@ -156,6 +247,7 @@ class AttendanceService {
     if (query.departmentId) {
       where.employee = { departmentId: query.departmentId };
     }
+    await this.refreshEndedShifts({ ...where });
     if (query.status) {
       where.status = query.status;
     }
@@ -184,6 +276,11 @@ class AttendanceService {
       ...(query.departmentId ? { departmentId: query.departmentId } : {}),
     };
 
+    await this.refreshEndedShifts({
+      date: dateRange(range.from, range.to),
+      ...(query.employeeId ? { employeeId: query.employeeId } : {}),
+      ...(query.departmentId ? { employee: { departmentId: query.departmentId } } : {}),
+    });
     const result = await attendanceModel.summarize({
       employeeWhere,
       dateRange: dateRange(range.from, range.to),
@@ -213,9 +310,15 @@ class AttendanceService {
     return this.list({ ...query, employeeId: employee.id, departmentId: undefined });
   }
 
+  async getOwnById(user, id) {
+    const employee = await this.getOwnEmployee(user);
+    return this.loadDetail(id, employee.id);
+  }
+
   async summaryOwn(user, query = {}) {
     const employee = await this.getOwnEmployee(user);
     const range = resolveSummaryRange(query);
+    await this.refreshEndedShifts({ employeeId: employee.id, date: dateRange(range.from, range.to) });
     const result = await attendanceModel.summarize({
       employeeWhere: { id: employee.id },
       dateRange: dateRange(range.from, range.to),

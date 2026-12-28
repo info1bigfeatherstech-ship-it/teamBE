@@ -4,7 +4,7 @@ const request = require('supertest');
 const createApp = require('../../src/app');
 const { connectDatabase, disconnectDatabase, getRequiredPrisma } = require('../../src/config/database');
 const { loginAsAdmin, loginAsRole, authHeader } = require('../helpers/auth');
-const { calculateAttendanceDay, monthRange } = require('../../src/modules/attendance/utils/attendance-calculator');
+const { calculateAttendanceDay, buildPunchTimeline, monthRange } = require('../../src/modules/attendance/utils/attendance-calculator');
 const { resolveShiftDate } = require('../../src/modules/punches/utils/punch-time');
 const attendanceService = require('../../src/modules/attendance/services/attendance.service');
 const { todayInCompany, addDays } = require('../../src/modules/shifts/utils/shift-time');
@@ -127,6 +127,32 @@ describe('Attendance calculation rules', () => {
     assert.equal(calc([], { now: '2026-04-02T18:30:00' }).status, 'ABSENT');
   });
 
+  it('sets check-out only once the shift has ended', () => {
+    const times = ['2026-04-02T09:32:00', '2026-04-02T13:30:00'];
+    const running = calc(times, { now: '2026-04-02T18:29:59' });
+    assert.equal(running.isFinalized, false);
+    assert.equal(running.checkOutAt, null);
+    assert.equal(running.lastPunchAt.toISOString(), new Date('2026-04-02T13:30:00+05:30').toISOString());
+    assert.equal(running.shiftEndsAt.toISOString(), new Date('2026-04-02T18:30:00+05:30').toISOString());
+    assert.equal(running.workedMinutes, 238);
+
+    const ended = calc(times, { now: '2026-04-02T18:30:00' });
+    assert.equal(ended.isFinalized, true);
+    assert.equal(ended.checkOutAt.toISOString(), ended.lastPunchAt.toISOString());
+
+    const empty = calc([], { now: '2026-04-02T11:00:00' });
+    assert.equal(empty.lastPunchAt, null);
+    assert.equal(empty.checkOutAt, null);
+
+    const offRunning = calc(['2026-04-05T11:00:00', '2026-04-05T15:00:00'], {
+      date: '2026-04-05',
+      now: '2026-04-05T16:00:00',
+    });
+    assert.equal(offRunning.status, 'WEEKLY_OFF');
+    assert.equal(offRunning.isFinalized, false);
+    assert.equal(offRunning.checkOutAt, null);
+  });
+
   it('records weekly off work without late or early leave', () => {
     const off = calc(['2026-04-05T11:00:00', '2026-04-05T15:00:00'], { date: '2026-04-05' });
     assert.equal(off.status, 'WEEKLY_OFF');
@@ -152,6 +178,39 @@ describe('Attendance calculation rules', () => {
     assert.equal(resolve('21:50').shiftDate, '2026-04-03');
     const early = { shift: { startTime: '07:00', endTime: '15:00', crossesMidnight: false } };
     assert.equal(resolve('06:45', early).shiftDate, '2026-04-03');
+  });
+
+  it('builds a punch timeline with gaps', () => {
+    const timeline = buildPunchTimeline(
+      ['16:45', '09:30', '18:30', '11:00', '16:00'].map((time) => ({
+        id: time,
+        punchedAt: new Date(`2026-04-02T${time}:00+05:30`),
+      })),
+      { isFinalized: true }
+    );
+    assert.deepEqual(
+      timeline.map((entry) => [entry.punchId, entry.type, entry.gapMinutes]),
+      [
+        ['09:30', 'CHECK_IN', null],
+        ['11:00', 'MIDDLE', 90],
+        ['16:00', 'MIDDLE', 300],
+        ['16:45', 'MIDDLE', 45],
+        ['18:30', 'CHECK_OUT', 105],
+      ]
+    );
+
+    assert.deepEqual(buildPunchTimeline([]), []);
+    const tap = buildPunchTimeline([
+      { id: 'a', punchedAt: new Date('2026-04-02T09:30:00+05:30') },
+      { id: 'b', punchedAt: new Date('2026-04-02T09:30:20+05:30') },
+    ]);
+    assert.deepEqual(tap.map((entry) => entry.type), ['CHECK_IN', 'MIDDLE']);
+
+    const running = buildPunchTimeline(
+      ['09:32', '09:50', '13:30'].map((time) => ({ id: time, punchedAt: new Date(`2026-04-02T${time}:00+05:30`) })),
+      { isFinalized: false }
+    );
+    assert.deepEqual(running.map((entry) => entry.type), ['CHECK_IN', 'MIDDLE', 'LATEST']);
   });
 
   it('builds month ranges', () => {
@@ -213,12 +272,23 @@ describe('Attendance API', () => {
     assert.equal(day.status, 'PRESENT');
     assert.equal(day.checkInTime, '09:45');
     assert.equal(day.checkOutTime, '18:30');
+    assert.equal(day.lastPunchTime, '18:30');
+    assert.equal(day.isFinalized, true);
+    assert.ok(day.shiftEndsAt);
     assert.equal(day.lateMinutes, 15);
     assert.equal(day.shift.id, shift.id);
 
     const fetched = await send('get', `/${day.id}`);
     assert.equal(fetched.status, 200);
     assert.equal(fetched.body.data.employee.id, employee.id);
+    assert.deepEqual(
+      fetched.body.data.punchTimeline.map((entry) => [entry.time, entry.type, entry.gapMinutes]),
+      [
+        ['09:45', 'CHECK_IN', null],
+        ['18:30', 'CHECK_OUT', 525],
+      ]
+    );
+    assert.equal(day.punchTimeline, undefined);
   });
 
   it('calculates a range and stays idempotent', async () => {
@@ -349,6 +419,16 @@ describe('Attendance API', () => {
     assert.equal(mine.body.data.length, 5);
     assert.ok(mine.body.data.every((row) => row.employee.id === employee.id));
 
+    const own = await send('get', `/me/${mine.body.data[0].id}`, 'EMPLOYEE');
+    assert.equal(own.status, 200, JSON.stringify(own.body));
+    assert.ok(Array.isArray(own.body.data.punchTimeline));
+
+    const otherRecord = await getRequiredPrisma().attendanceDay.findFirst({
+      where: { employee: { employeeCode: `${RUN}-3` } },
+    });
+    assert.equal((await send('get', `/me/${otherRecord.id}`, 'EMPLOYEE')).status, 404);
+    assert.equal((await send('get', '/me/not-a-uuid', 'EMPLOYEE')).status, 422);
+
     const summary = await send('get', '/me/summary', 'EMPLOYEE').query({ month: '2026-04' });
     assert.equal(summary.status, 200);
     assert.equal(summary.body.data.totalDays, 5);
@@ -356,6 +436,112 @@ describe('Attendance API', () => {
     const empty = await send('get', '/me/summary', 'EMPLOYEE').query({ month: '2026-05' });
     assert.equal(empty.status, 200);
     assert.equal(empty.body.data.totalDays, 0);
+  });
+
+  it('holds check-out during a running shift and finalizes it after the shift ends', async () => {
+    const prisma = getRequiredPrisma();
+    const worker = await createEmployee(4);
+    await create('/shifts/assignments', { employeeId: worker.id, shiftId: shift.id, effectiveFrom: '2026-04-01' });
+    await punch(worker, '2026-04-02T09:50:00');
+    await punch(worker, '2026-04-02T13:30:00');
+
+    const during = new Date('2026-04-02T14:00:00+05:30');
+    const after = new Date('2026-04-02T18:31:00+05:30');
+    await attendanceService.calculate({ from: '2026-04-02', employeeId: worker.id }, during);
+    const scope = { employeeId: worker.id };
+
+    const early = await attendanceService.finalizeEndedShifts({ now: during, where: scope });
+    assert.deepEqual(early, { finalized: 0, failed: 0 });
+
+    // Keep the simulated running shift open while the API reads it with the real clock.
+    await prisma.attendanceDay.updateMany({ where: scope, data: { shiftEndsAt: new Date(Date.now() + 3600000) } });
+    const open = await dayOf(worker, '2026-04-02');
+    assert.equal(open.status, 'IN_PROGRESS');
+    assert.equal(open.isFinalized, false);
+    assert.equal(open.checkOutAt, null);
+    assert.equal(open.checkOutTime, null);
+    assert.equal(open.lastPunchTime, '13:30');
+    assert.equal(open.workedMinutes, 220);
+
+    const detail = await send('get', `/${open.id}`);
+    assert.deepEqual(detail.body.data.punchTimeline.map((entry) => entry.type), ['CHECK_IN', 'LATEST']);
+
+    const pending = (await send('get', '/summary').query({ month: '2026-04', employeeId: worker.id })).body.data[0];
+    assert.equal(pending.totalDays, 1);
+    assert.equal(pending.pendingDays, 1);
+    assert.equal(pending.finalizedDays, 0);
+    assert.equal(pending.workedMinutes, 0);
+    assert.equal(pending.lateMinutes, 0);
+    assert.equal(pending.lateDays, 0);
+
+    await assert.rejects(prisma.attendanceDay.update({ where: { id: open.id }, data: { checkOutAt: new Date() } }));
+
+    await prisma.attendanceDay.update({
+      where: { id: open.id },
+      data: { shiftEndsAt: new Date('2026-04-02T18:30:00+05:30') },
+    });
+    const closed = await attendanceService.finalizeEndedShifts({ now: after, where: scope });
+    assert.deepEqual(closed, { finalized: 1, failed: 0 });
+    assert.deepEqual(await attendanceService.finalizeEndedShifts({ now: after, where: scope }), {
+      finalized: 0,
+      failed: 0,
+    });
+
+    const final = (await send('get', `/${open.id}`)).body.data;
+    assert.equal(final.isFinalized, true);
+    assert.equal(final.status, 'HALF_DAY');
+    assert.equal(final.checkOutTime, '13:30');
+    assert.deepEqual(final.punchTimeline.map((entry) => entry.type), ['CHECK_IN', 'CHECK_OUT']);
+
+    const summary = (await send('get', '/summary').query({ month: '2026-04', employeeId: worker.id })).body.data[0];
+    assert.equal(summary.finalizedDays, 1);
+    assert.equal(summary.pendingDays, 0);
+    assert.equal(summary.workedMinutes, 220);
+    assert.equal(summary.lateMinutes, 20);
+
+    await attendanceService.calculate({ from: '2026-04-02', employeeId: worker.id }, during);
+    assert.equal((await send('get', `/${open.id}`)).body.data.isFinalized, true);
+    await attendanceService.calculate({ from: '2026-04-02', employeeId: worker.id }, during);
+    assert.equal((await dayOf(worker, '2026-04-02')).isFinalized, true);
+  });
+
+  it('drops an empty open day of a deactivated employee when finalizing', async () => {
+    const prisma = getRequiredPrisma();
+    const worker = await createEmployee(5);
+    await create('/shifts/assignments', { employeeId: worker.id, shiftId: shift.id, effectiveFrom: '2026-04-01' });
+    await attendanceService.calculate(
+      { from: '2026-04-02', employeeId: worker.id },
+      new Date('2026-04-02T12:00:00+05:30')
+    );
+    assert.equal(await prisma.attendanceDay.count({ where: { employeeId: worker.id } }), 1);
+    assert.equal((await api('delete', `/employees/${worker.id}`)).status, 200);
+
+    const result = await attendanceService.finalizeEndedShifts({
+      now: new Date('2026-04-02T19:00:00+05:30'),
+      where: { employeeId: worker.id },
+    });
+    assert.deepEqual(result, { finalized: 1, failed: 0 });
+    assert.equal(await prisma.attendanceDay.count({ where: { employeeId: worker.id } }), 0);
+  });
+
+  it('keeps finalizing other employees when one fails', async (t) => {
+    const attendanceModel = require('../../src/modules/attendance/models/attendance.model');
+    t.mock.method(attendanceModel, 'findDueForFinalization', async () => [
+      { id: 'a', employeeId: 'broken', date: new Date('2026-04-02') },
+      { id: 'b', employeeId: 'healthy', date: new Date('2026-04-02') },
+    ]);
+    t.mock.method(attendanceModel, 'finalizeEmployeeDays', async (employeeId) => {
+      if (employeeId === 'broken') {
+        throw new Error('simulated failure');
+      }
+      return { finalized: 1, pending: 0 };
+    });
+    assert.deepEqual(await attendanceService.finalizeEndedShifts(), { finalized: 1, failed: 1 });
+
+    t.mock.method(attendanceModel, 'findDueForFinalization', async () => {
+      throw new Error('database unavailable');
+    });
+    await assert.doesNotReject(attendanceService.refreshEndedShifts({}));
   });
 
   for (const [role, { read, write }] of Object.entries({

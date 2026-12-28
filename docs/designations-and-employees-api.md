@@ -33,9 +33,9 @@ CORS currently allows `http://localhost:5173`. Another frontend origin must be a
 | Punch | One office check-in or check-out event | `EMP-001` at 09:32 |
 | Attendance | Calculated result for one employee on one day | `PRESENT`, 15 minutes late |
 
-`POST /users` creates only a login. It does not accept a department or designation.
+`POST /users` creates a standalone login for someone who is not an employee. It does not accept a department or designation, and it returns `409` when the email belongs to an employee.
 
-An employee can exist without a login. A login can be created with the employee, or later.
+An employee can exist without a login. Create an employee's login with the employee, or later with `POST /employees/:id/login`. The role is chosen when the login is created.
 
 ## Permissions
 
@@ -45,6 +45,8 @@ An employee can exist without a login. A login can be created with the employee,
 | Create, update, deactivate them | Yes | Yes | No | No |
 | Read shifts, punches, attendance | Yes | Yes | Yes | No |
 | Manage shifts, record punches, calculate attendance | Yes | Yes | No | No |
+| Link an existing user to an employee | Yes | No | No | No |
+| Manage `/users` | Yes | No | No | No |
 | Read own attendance with `/attendance/me` | Yes | Yes | Yes | Yes |
 
 `MANAGER` and `EMPLOYEE` receive `403` on write calls. Missing or expired login receives `401`.
@@ -109,7 +111,7 @@ If a call returns `403` with `code: "PASSWORD_CHANGE_REQUIRED"`, open the change
 1. Login with `POST /auth/login`. Keep `accessToken` in memory. The refresh token stays in the cookie.
 2. Designation screen: list, create, edit, deactivate designations.
 3. Employee screen: load active departments and designations for the dropdowns.
-4. If the employee should log in, also load roles and send `login.roleId` and `login.password`.
+4. If the employee should log in, send `login.password`. `login.roleId` is optional and defaults to `EMPLOYEE`.
 5. Employee list can filter by department and designation.
 6. Shift screen: create shifts, then assign a shift to an employee from a date.
 7. Punch screen: view punches. Until machines are connected, ADMIN or HR can record test punches.
@@ -125,6 +127,7 @@ Dropdown calls:
 | Role, for ADMIN and HR | `GET /roles?isActive=true&pageSize=100` |
 | Reporting manager | `GET /employees?isActive=true&pageSize=100` |
 | Shift | `GET /shifts?isActive=true&pageSize=100` |
+| User to link, for ADMIN | `GET /users?linked=false&isActive=true&search=<employee-email>` |
 
 HR can read roles. Only ADMIN can call `/users` and `/roles` write APIs. Creating an employee login does not use `/users`; it uses the employee API.
 
@@ -256,6 +259,11 @@ Add this to the same body:
 
 The login uses the employee email. The password is temporary. The response never includes the password. On first login, `mustChangePassword` is `true`.
 
+| Login field | Required | Rule |
+|---|---|---|
+| `roleId` | No | Active role. Defaults to the `EMPLOYEE` role |
+| `password` | Yes | 8-72 characters with uppercase, lowercase, and a number |
+
 ### Create a login later
 
 `POST /employees/:id/login`
@@ -267,7 +275,40 @@ The login uses the employee email. The password is temporary. The response never
 }
 ```
 
-Success: `201`. If the employee already has a login, the API returns `409`. If the employee is inactive, the API returns `409`.
+The same login fields apply. Success: `201`. If the employee already has a login, the API returns `409`. If the employee is inactive, the API returns `409`. If a standalone user already has the employee email, the API returns `409`; link that user instead.
+
+### Link an existing user
+
+`POST /employees/:id/login/link`
+
+Only ADMIN can call this. Use it when a standalone user was created with the same email as an employee who has no login.
+
+```json
+{
+  "userId": "user-uuid"
+}
+```
+
+Success: `200` with the employee object. The user keeps its role and password. The user's first and last name are replaced with the employee's name.
+
+| Status | When |
+|---|---|
+| 403 | Caller is not ADMIN |
+| 404 | Employee or user not found |
+| 409 | Employee or user is inactive, either one is already linked, the user's role is inactive, or the emails do not match |
+| 422 | Missing or invalid `userId` |
+
+If the emails differ, update the employee email to the user's email before linking.
+
+### Users linked to employees
+
+These `/users` rules apply to ADMIN screens:
+
+- `POST /users` returns `409` when the email belongs to an employee. Changing a standalone user's email to an employee email also returns `409`.
+- `PATCH /users/:id` cannot change `email`, `firstName`, or `lastName` of a linked user and returns `409`. Change them with `PATCH /employees/:id`. Sending the current values is accepted. Role and `isActive` can still be changed.
+- A linked user cannot be reactivated while the employee is inactive. Reactivate the employee instead.
+- Each user in `/users` responses includes `employee: { "id", "employeeCode", "isActive" }`, or `null` when the user is standalone.
+- `GET /users?linked=true` lists linked users and `GET /users?linked=false` lists standalone users.
 
 ### Employee fields
 
@@ -276,7 +317,7 @@ Success: `201`. If the employee already has a login, the API returns `409`. If t
 | `employeeCode` | Required | Optional | Unique, 2-30 characters, starts with a letter or number, only `A-Z`, `0-9`, `_`, `-`. Stored uppercase |
 | `firstName` | Required | Optional | 2-80 characters |
 | `lastName` | Required | Optional | 2-80 characters |
-| `email` | Required | Optional | Unique. Stored lowercase |
+| `email` | Required | Optional | Unique, at most 160 characters. Stored lowercase |
 | `phone` | Optional | Optional | 10-15 digits, optional leading `+`. Send `null` to clear |
 | `departmentId` | Required | Optional | Must be an active department |
 | `designationId` | Required | Optional | Must be an active designation |
@@ -328,7 +369,7 @@ To reactivate:
 }
 ```
 
-Reactivating an employee also reactivates the linked login. Reactivation returns `409` when the employee's department, designation, or assigned shift is inactive. Activate that record first.
+Reactivating an inactive employee also reactivates the linked login. Sending `isActive: true` for an employee who is already active leaves the login as it is. Reactivation returns `409` when the employee's department, designation, or assigned shift is inactive. Activate that record first.
 
 ### Deactivate
 
@@ -652,13 +693,16 @@ To see one employee's punches, use `/punches?employeeId=<employee-uuid>`.
 
 ## Attendance
 
-One record exists per employee per day. Attendance updates when a punch is recorded, and the server recalculates the last three days every hour.
+One record exists per employee per day. Attendance updates when a punch is recorded, and the server recalculates the last three days every hour. Every 5 minutes the server also finalizes days whose shift has ended. Reading attendance finalizes ended shifts in that request as well, so a finished shift is not shown as running.
 
 ### How it is calculated
 
-- The first punch is check-in and the last punch is check-out. A repeat punch within one minute is not a check-out.
+- The first punch is check-in. The latest punch is always stored in `lastPunchAt`.
+- Check-out is decided only after the shift ends. While `isFinalized` is `false`, `checkOutAt` and `checkOutTime` are `null`. Once the shift ends, the last punch becomes check-out. The same rule applies on a weekly off.
+- A repeat punch within one minute of check-in is not a check-out.
+- `workedMinutes` is counted from check-in to the latest punch, including while the shift is running.
 - Arriving after the grace period counts late minutes from the shift start.
-- Leaving before the shift ends counts early leave minutes.
+- Leaving before the shift ends counts early leave minutes. This is filled only after the shift ends.
 - Break is deducted when the employee stayed at least half of the shift.
 - `scheduledMinutes` is the shift length minus the break.
 
@@ -738,6 +782,10 @@ The range can be at most 93 days. `meta` also returns the `from` and `to` that w
   "checkOutAt": "2026-12-28T13:00:00.000Z",
   "checkInTime": "09:45",
   "checkOutTime": "18:30",
+  "lastPunchAt": "2026-12-28T13:00:00.000Z",
+  "lastPunchTime": "18:30",
+  "shiftEndsAt": "2026-12-28T13:00:00.000Z",
+  "isFinalized": true,
   "punchCount": 2,
   "scheduledMinutes": 480,
   "workedMinutes": 465,
@@ -764,7 +812,74 @@ The range can be at most 93 days. `meta` also returns the `from` and `to` that w
 }
 ```
 
-`checkInTime` and `checkOutTime` are already in office time. Check-in and check-out fields are `null` when missing.
+`checkInTime`, `checkOutTime`, and `lastPunchTime` are already in office time. These fields are `null` when missing.
+
+| Field | Meaning |
+|---|---|
+| `lastPunchAt`, `lastPunchTime` | Latest punch of the day, during and after the shift |
+| `shiftEndsAt` | Time when this day's shift ends |
+| `isFinalized` | `false` while the shift is running, `true` after it has ended |
+
+While a shift is running, the same fields look like this:
+
+```json
+{
+  "status": "IN_PROGRESS",
+  "checkInTime": "09:32",
+  "checkOutAt": null,
+  "checkOutTime": null,
+  "lastPunchAt": "2026-12-28T08:00:00.000Z",
+  "lastPunchTime": "13:30",
+  "shiftEndsAt": "2026-12-28T13:00:00.000Z",
+  "isFinalized": false,
+  "workedMinutes": 238,
+  "earlyLeaveMinutes": 0
+}
+```
+
+Use `isFinalized` to decide whether a day is final. A weekly off keeps the `WEEKLY_OFF` status even while it is running.
+
+### Punch timeline
+
+`GET /attendance/:id` and `GET /attendance/me/:id` return the attendance object plus `punchTimeline`. List responses do not include it.
+
+```json
+"punchTimeline": [
+  {
+    "punchId": "uuid",
+    "punchedAt": "2026-12-28T04:00:00.000Z",
+    "time": "09:30",
+    "type": "CHECK_IN",
+    "gapMinutes": null,
+    "method": "FINGERPRINT",
+    "source": "SIMULATOR"
+  },
+  {
+    "punchId": "uuid",
+    "punchedAt": "2026-12-28T05:30:00.000Z",
+    "time": "11:00",
+    "type": "MIDDLE",
+    "gapMinutes": 90,
+    "method": "FINGERPRINT",
+    "source": "SIMULATOR"
+  },
+  {
+    "punchId": "uuid",
+    "punchedAt": "2026-12-28T13:00:00.000Z",
+    "time": "18:30",
+    "type": "CHECK_OUT",
+    "gapMinutes": 450,
+    "method": "FINGERPRINT",
+    "source": "SIMULATOR"
+  }
+]
+```
+
+- Entries are in time order. A day without punches returns `[]`.
+- `type` is `CHECK_IN`, `MIDDLE`, `LATEST`, or `CHECK_OUT`.
+- The last punch is `LATEST` while the shift is running and `CHECK_OUT` after the shift ends. A repeat punch within one minute of check-in stays `MIDDLE`.
+- `gapMinutes` is the time since the previous punch. It is `null` for the first punch.
+- Middle punches are for display only. They do not change `workedMinutes` or `status`.
 
 ### Summary
 
@@ -793,6 +908,8 @@ Only employees with attendance records in the range are listed.
     "IN_PROGRESS": 1
   },
   "totalDays": 28,
+  "finalizedDays": 27,
+  "pendingDays": 1,
   "presentDays": 20.5,
   "lateDays": 3,
   "weeklyOffWorkedDays": 0,
@@ -804,6 +921,8 @@ Only employees with attendance records in the range are listed.
 
 `employee` has the same fields as in the attendance object. `presentDays` counts each `HALF_DAY` as 0.5.
 
+`counts` and `totalDays` include every day. `workedMinutes`, `lateMinutes`, `earlyLeaveMinutes`, `lateDays`, and `weeklyOffWorkedDays` include only finalized days. `pendingDays` is the number of days still running.
+
 ### Own attendance
 
 Any logged-in user linked to an employee can call these.
@@ -812,8 +931,9 @@ Any logged-in user linked to an employee can call these.
 |---|---|---|
 | GET | `/attendance/me` | Same as the list, without `employeeId` and `departmentId` |
 | GET | `/attendance/me/summary` | `month`, or `from` and `to` |
+| GET | `/attendance/me/:id` | None |
 
-`/attendance/me/summary` returns one summary object with `from` and `to` added. It returns zero totals when there are no records. Both return `404` when the login is not linked to an employee.
+`/attendance/me/summary` returns one summary object with `from` and `to` added. It returns zero totals when there are no records. `/attendance/me/:id` takes an `id` from `/attendance/me` and returns `404` for another employee's record. All three return `404` when the login is not linked to an employee.
 
 ## Checks the form should handle
 
@@ -822,6 +942,8 @@ Any logged-in user linked to an employee can call these.
 | Empty create body | `422`, each missing field named |
 | Duplicate designation name or code | `409` |
 | Duplicate employee code or email | `409` |
+| `POST /users` with an employee email | `409` |
+| Change a linked user's name or email with `PATCH /users/:id` | `409` |
 | Inactive department or designation | `409` |
 | Unknown department, designation, manager, or employee | `404` |
 | Invalid UUID in the URL | `422` |

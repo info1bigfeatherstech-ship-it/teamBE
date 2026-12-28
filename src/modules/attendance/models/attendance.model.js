@@ -40,6 +40,7 @@ class AttendanceModel {
    * Recalculates one employee inside the caller's transaction.
    * The caller must already hold the employee row lock.
    * Inactive employees are recalculated only on days that have punches.
+   * A provisional day that no longer applies is removed.
    */
   async recalculateInTransaction(tx, employee, from, to, now = new Date()) {
     const joining = formatDateOnly(employee.dateOfJoining);
@@ -75,6 +76,17 @@ class AttendanceModel {
       punchesByDate.get(key).push(punch);
     }
 
+    const openRows = await tx.attendanceDay.findMany({
+      where: { employeeId: employee.id, date: range, isFinalized: false },
+      select: { id: true, date: true },
+    });
+    const openDays = new Map(openRows.map((row) => [formatDateOnly(row.date), row.id]));
+    const dropOpenDay = async (date) => {
+      if (openDays.has(date)) {
+        await tx.attendanceDay.delete({ where: { id: openDays.get(date) } });
+      }
+    };
+
     let written = 0;
     for (const date of eachDate(start, to)) {
       const assignment = assignmentOn(assignments, date);
@@ -83,11 +95,13 @@ class AttendanceModel {
       }
       const dayPunches = punchesByDate.get(date) || [];
       if (!employee.isActive && dayPunches.length === 0) {
+        await dropOpenDay(date);
         continue;
       }
 
       const result = calculateAttendanceDay({ date, shift: assignment.shift, punches: dayPunches, now });
       if (!result) {
+        await dropOpenDay(date);
         continue;
       }
 
@@ -102,7 +116,7 @@ class AttendanceModel {
     return written;
   }
 
-  async recalculateEmployee(employeeId, from, to, now = new Date()) {
+  async recalculateEmployee(employeeId, from, to, now) {
     try {
       return await this.db.$transaction(
         async (tx) => {
@@ -113,7 +127,8 @@ class AttendanceModel {
           if (!employee) {
             return 0;
           }
-          return this.recalculateInTransaction(tx, employee, from, to, now);
+          // Read the clock after taking the lock so a waiting request cannot undo a newer result.
+          return this.recalculateInTransaction(tx, employee, from, to, now || new Date());
         },
         { timeout: 15000 }
       );
@@ -136,7 +151,11 @@ class AttendanceModel {
               OR: [{ effectiveTo: null }, { effectiveTo: { gte: range.gte } }],
             },
           },
-          OR: [{ isActive: true }, { punches: { some: { shiftDate: range } } }],
+          OR: [
+            { isActive: true },
+            { punches: { some: { shiftDate: range } } },
+            { attendanceDays: { some: { date: range, isFinalized: false } } },
+          ],
         },
         select: { id: true },
         orderBy: { id: 'asc' },
@@ -144,6 +163,63 @@ class AttendanceModel {
       return employees.map((employee) => employee.id);
     } catch (error) {
       throw mapPrismaError(error, 'Failed to find employees for attendance');
+    }
+  }
+
+  async findDueForFinalization({ now, take, where = {}, afterId }) {
+    try {
+      return await this.db.attendanceDay.findMany({
+        where: {
+          AND: [
+            where,
+            { isFinalized: false, shiftEndsAt: { lte: now } },
+            ...(afterId ? [{ id: { gt: afterId } }] : []),
+          ],
+        },
+        select: { id: true, employeeId: true, date: true },
+        orderBy: { id: 'asc' },
+        take,
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to find attendance to finalize');
+    }
+  }
+
+  /** Recalculates the given days of one employee under a single row lock. */
+  async finalizeEmployeeDays(employeeId, dates, now) {
+    try {
+      return await this.db.$transaction(
+        async (tx) => {
+          const [employee] = await tx.$queryRaw`
+            SELECT id, is_active AS "isActive", date_of_joining AS "dateOfJoining"
+            FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
+          `;
+          if (!employee) {
+            return { finalized: 0, pending: 0 };
+          }
+          const clock = now || new Date();
+          const due = await tx.attendanceDay.findMany({
+            where: {
+              employeeId,
+              date: { in: dates },
+              isFinalized: false,
+              shiftEndsAt: { lte: clock },
+            },
+            select: { id: true, date: true },
+          });
+          for (const row of due) {
+            const date = formatDateOnly(row.date);
+            await this.recalculateInTransaction(tx, employee, date, date, clock);
+          }
+          const pending = await tx.attendanceDay.count({
+            where: { id: { in: due.map((row) => row.id) }, isFinalized: false, shiftEndsAt: { lte: clock } },
+          });
+          return { finalized: due.length - pending, pending };
+        },
+        { timeout: 30000 }
+      );
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to finalize attendance');
     }
   }
 
@@ -163,11 +239,26 @@ class AttendanceModel {
     }
   }
 
-  async findById(id) {
+  /** Reads the day and its punches from one snapshot so the timeline matches the record. */
+  async findDetailById(id) {
     try {
-      return await this.db.attendanceDay.findUnique({ where: { id }, include: attendanceInclude });
+      return await this.db.$transaction(
+        async (tx) => {
+          const record = await tx.attendanceDay.findUnique({ where: { id }, include: attendanceInclude });
+          if (!record) {
+            return null;
+          }
+          const punches = await tx.punch.findMany({
+            where: { employeeId: record.employeeId, shiftDate: record.date },
+            select: { id: true, punchedAt: true, method: true, source: true },
+            orderBy: [{ punchedAt: 'asc' }, { id: 'asc' }],
+          });
+          return { record, punches };
+        },
+        { isolationLevel: 'RepeatableRead' }
+      );
     } catch (error) {
-      throw mapPrismaError(error, 'Failed to fetch attendance');
+      throw mapPrismaError(error, 'Failed to fetch attendance details');
     }
   }
 
@@ -200,19 +291,19 @@ class AttendanceModel {
       const ids = employees.map((employee) => employee.id);
       const dayWhere = { employeeId: { in: ids }, date: dateRange };
       const groups = await this.db.attendanceDay.groupBy({
-        by: ['employeeId', 'status'],
+        by: ['employeeId', 'status', 'isFinalized'],
         where: dayWhere,
         _count: { _all: true },
         _sum: { workedMinutes: true, lateMinutes: true, earlyLeaveMinutes: true },
       });
       const lateDays = await this.db.attendanceDay.groupBy({
         by: ['employeeId'],
-        where: { ...dayWhere, lateMinutes: { gt: 0 } },
+        where: { ...dayWhere, isFinalized: true, lateMinutes: { gt: 0 } },
         _count: { _all: true },
       });
       const weeklyOffWorked = await this.db.attendanceDay.groupBy({
         by: ['employeeId'],
-        where: { ...dayWhere, isWeeklyOff: true, punchCount: { gt: 0 } },
+        where: { ...dayWhere, isFinalized: true, isWeeklyOff: true, punchCount: { gt: 0 } },
         _count: { _all: true },
       });
 
