@@ -75,6 +75,42 @@ class DepartmentsModel {
       throw mapWriteError(error, 'Failed to update department');
     }
   }
+
+  /**
+   * Locks the department, refuses deactivation while active employees belong to it,
+   * and returns the deactivated row. status is missing, inactive, in_use, or ok.
+   */
+  async deactivateIfUnused(id) {
+    try {
+      return await this.db.$transaction(async (tx) => {
+        const [row] = await tx.$queryRaw`
+          SELECT id, is_active AS "isActive" FROM departments WHERE id = ${id}::uuid FOR UPDATE
+        `;
+
+        if (!row) {
+          return { status: 'missing' };
+        }
+        if (!row.isActive) {
+          return { status: 'inactive' };
+        }
+
+        const activeEmployees = await tx.employee.count({
+          where: { departmentId: id, isActive: true },
+        });
+        if (activeEmployees > 0) {
+          return { status: 'in_use' };
+        }
+
+        const department = await tx.department.update({
+          where: { id },
+          data: { isActive: false },
+        });
+        return { status: 'ok', department };
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to deactivate department');
+    }
+  }
 }
 
 module.exports = new DepartmentsModel();

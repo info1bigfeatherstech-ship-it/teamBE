@@ -43,6 +43,7 @@ model User {
   temporaryPasswordExpiresAt DateTime?      @map("temporary_password_expires_at")
   sessions                   UserSession[]
   refreshTokens              RefreshToken[]
+  employee                   Employee?
 
   @@index([roleId])
   @@index([isActive])
@@ -60,9 +61,64 @@ model Department {
   isActive    Boolean  @default(true) @map("is_active")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
+  employees   Employee[]
 
   @@index([isActive])
   @@map("departments")
+}
+
+/// name is also unique ignoring case, through the designations_name_lower_key index that
+/// exists only in the migration because Prisma cannot declare expression indexes.
+model Designation {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @db.VarChar(80)
+  code        String   @unique @db.VarChar(50)
+  description String?  @db.VarChar(255)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  employees   Employee[]
+
+  @@index([isActive])
+  @@map("designations")
+}
+
+enum EmploymentType {
+  FULL_TIME
+  PART_TIME
+  CONTRACT
+  INTERN
+}
+
+/// HR record of a person. The optional linked user is the login account.
+model Employee {
+  id                 String         @id @default(uuid()) @db.Uuid
+  employeeCode       String         @unique @map("employee_code") @db.VarChar(30)
+  firstName          String         @map("first_name") @db.VarChar(80)
+  lastName           String         @map("last_name") @db.VarChar(80)
+  email              String         @unique @db.VarChar(160)
+  phone              String?        @db.VarChar(20)
+  departmentId       String         @map("department_id") @db.Uuid
+  department         Department     @relation(fields: [departmentId], references: [id], onDelete: Restrict)
+  designationId      String         @map("designation_id") @db.Uuid
+  designation        Designation    @relation(fields: [designationId], references: [id], onDelete: Restrict)
+  reportingManagerId String?        @map("reporting_manager_id") @db.Uuid
+  reportingManager   Employee?      @relation("EmployeeReports", fields: [reportingManagerId], references: [id], onDelete: Restrict)
+  directReports      Employee[]     @relation("EmployeeReports")
+  dateOfJoining      DateTime       @map("date_of_joining") @db.Date
+  employmentType     EmploymentType @map("employment_type")
+  isActive           Boolean        @default(true) @map("is_active")
+  userId             String?        @unique @map("user_id") @db.Uuid
+  user               User?          @relation(fields: [userId], references: [id], onDelete: Restrict)
+  createdAt          DateTime       @default(now()) @map("created_at")
+  updatedAt          DateTime       @updatedAt @map("updated_at")
+
+  @@index([departmentId])
+  @@index([designationId])
+  @@index([reportingManagerId])
+  @@index([isActive])
+  @@index([lastName, firstName])
+  @@map("employees")
 }
 
 /// One row per login. Access tokens carry its id, so revoking it ends that login immediately.

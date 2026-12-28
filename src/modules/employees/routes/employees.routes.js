@@ -1,8 +1,28 @@
 const { Router } = require('express');
 const employeesController = require('../controllers/employees.controller');
+const validate = require('../../../common/middleware/validate.middleware');
+const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
+const {
+  createEmployeeSchema,
+  updateEmployeeSchema,
+  createLoginSchema,
+  employeeIdSchema,
+  listEmployeesSchema,
+} = require('../validators/employees.validator');
 
 const router = Router();
+const canRead = authorize('ADMIN', 'HR', 'MANAGER');
+const canWrite = authorize('ADMIN', 'HR');
 
 router.get('/status', employeesController.getStatus);
+
+router.use(authenticate);
+
+router.get('/', canRead, validate(listEmployeesSchema), employeesController.list);
+router.get('/:id', canRead, validate(employeeIdSchema), employeesController.getById);
+router.post('/', canWrite, validate(createEmployeeSchema), employeesController.create);
+router.patch('/:id', canWrite, validate(updateEmployeeSchema), employeesController.update);
+router.post('/:id/login', canWrite, validate(createLoginSchema), employeesController.createLogin);
+router.delete('/:id', canWrite, validate(employeeIdSchema), employeesController.deactivate);
 
 module.exports = router;

@@ -1,9 +1,382 @@
 const employeesModel = require('../models/employees.model');
 const employeesConstants = require('../constants/employees.constants');
+const departmentsModel = require('../../organization/models/departments.model');
+const designationsModel = require('../../organization/models/designations.model');
+const usersModel = require('../../users/models/users.model');
+const rolesModel = require('../../roles/models/roles.model');
+const env = require('../../../config/env');
+const logger = require('../../../config/logger');
+const { hashPassword } = require('../../../common/security/password');
+const { SESSION_END_REASONS } = require('../../../common/security/session');
+const {
+  NotFoundError,
+  ConflictError,
+  ForbiddenError,
+} = require('../../../common/errors/AppError');
+const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
+const { SYSTEM_ROLE_CODES } = require('../../roles/constants/roles.constants');
+const { getRequiredPrisma } = require('../../../config/database');
+
+const MAX_MANAGER_CHAIN = 50;
+
+function toDateOnly(value) {
+  return new Date(`${value}T00:00:00.000Z`);
+}
+
+function escapeLikePattern(value) {
+  return value.replace(/[\\%_]/g, '\\$&');
+}
 
 class EmployeesService {
   async getStatus() {
     return employeesModel.getStatus(employeesConstants.MODULE_NAME);
+  }
+
+  async assertUnique({ employeeCode, email }, ownId = null) {
+    if (employeeCode !== undefined) {
+      const sameCode = await employeesModel.findByCode(employeeCode);
+      if (sameCode && sameCode.id !== ownId) {
+        throw new ConflictError(`Employee code '${employeeCode}' already exists`);
+      }
+    }
+
+    if (email !== undefined) {
+      const sameEmail = await employeesModel.findByEmail(email);
+      if (sameEmail && sameEmail.id !== ownId) {
+        throw new ConflictError(`Employee email '${email}' already exists`);
+      }
+    }
+  }
+
+  async assertActiveDepartment(departmentId) {
+    const department = await departmentsModel.findById(departmentId);
+    if (!department) {
+      throw new NotFoundError('Department not found');
+    }
+    if (!department.isActive) {
+      throw new ConflictError('Cannot assign an inactive department');
+    }
+    return department;
+  }
+
+  async assertActiveDesignation(designationId) {
+    const designation = await designationsModel.findById(designationId);
+    if (!designation) {
+      throw new NotFoundError('Designation not found');
+    }
+    if (!designation.isActive) {
+      throw new ConflictError('Cannot assign an inactive designation');
+    }
+    return designation;
+  }
+
+  async assertAssignableRole(roleId) {
+    const role = await rolesModel.findById(roleId);
+    if (!role) {
+      throw new NotFoundError('Role not found');
+    }
+    if (!role.isActive) {
+      throw new ForbiddenError('Cannot assign an inactive role');
+    }
+    return role;
+  }
+
+  async assertReportingManager(managerId, employeeId = null) {
+    if (!managerId) {
+      return;
+    }
+
+    if (managerId === employeeId) {
+      throw new ConflictError('An employee cannot report to themselves');
+    }
+
+    let currentId = managerId;
+    const seen = new Set();
+
+    for (let depth = 0; depth < MAX_MANAGER_CHAIN; depth += 1) {
+      if (seen.has(currentId)) {
+        throw new ConflictError('Reporting manager would create a cycle');
+      }
+      seen.add(currentId);
+
+      const manager = await employeesModel.findManagerLink(currentId);
+      if (!manager) {
+        throw new NotFoundError('Reporting manager not found');
+      }
+      if (depth === 0 && !manager.isActive) {
+        throw new ConflictError('Cannot assign an inactive reporting manager');
+      }
+      if (manager.id === employeeId) {
+        throw new ConflictError('Reporting manager would create a cycle');
+      }
+      if (!manager.reportingManagerId) {
+        return;
+      }
+      currentId = manager.reportingManagerId;
+    }
+
+    throw new ConflictError('Reporting manager chain is too deep');
+  }
+
+  async buildUserData({ email, firstName, lastName, roleId, password }) {
+    const existing = await usersModel.findByEmail(email);
+    if (existing) {
+      throw new ConflictError(`User email '${email}' already exists`);
+    }
+
+    await this.assertAssignableRole(roleId);
+
+    return {
+      email,
+      firstName,
+      lastName,
+      roleId,
+      passwordHash: await hashPassword(password),
+      mustChangePassword: true,
+      temporaryPasswordExpiresAt: new Date(Date.now() + env.auth.temporaryPasswordLifetimeMs),
+      isActive: true,
+    };
+  }
+
+  async createEmployee(payload) {
+    await this.assertUnique(payload);
+    await this.assertActiveDepartment(payload.departmentId);
+    await this.assertActiveDesignation(payload.designationId);
+    await this.assertReportingManager(payload.reportingManagerId);
+
+    const user = payload.login
+      ? await this.buildUserData({
+          email: payload.email,
+          firstName: payload.firstName,
+          lastName: payload.lastName,
+          roleId: payload.login.roleId,
+          password: payload.login.password,
+        })
+      : null;
+
+    try {
+      return await getRequiredPrisma().$transaction(async (tx) => {
+        const department = await employeesModel.lockDepartment(tx, payload.departmentId);
+        const designation = await employeesModel.lockDesignation(tx, payload.designationId);
+
+        if (!department) {
+          throw new NotFoundError('Department not found');
+        }
+        if (!department.isActive) {
+          throw new ConflictError('Cannot assign an inactive department');
+        }
+        if (!designation) {
+          throw new NotFoundError('Designation not found');
+        }
+        if (!designation.isActive) {
+          throw new ConflictError('Cannot assign an inactive designation');
+        }
+
+        const createdUser = user ? await tx.user.create({ data: user }) : null;
+        return tx.employee.create({
+          data: {
+            employeeCode: payload.employeeCode,
+            firstName: payload.firstName,
+            lastName: payload.lastName,
+            email: payload.email,
+            phone: payload.phone || null,
+            departmentId: payload.departmentId,
+            designationId: payload.designationId,
+            reportingManagerId: payload.reportingManagerId || null,
+            dateOfJoining: toDateOnly(payload.dateOfJoining),
+            employmentType: payload.employmentType,
+            userId: createdUser?.id || null,
+          },
+          include: {
+            department: true,
+            designation: true,
+            reportingManager: {
+              select: { id: true, employeeCode: true, firstName: true, lastName: true, isActive: true },
+            },
+            user: {
+              select: {
+                id: true,
+                email: true,
+                isActive: true,
+                mustChangePassword: true,
+                role: { select: { id: true, name: true, code: true } },
+              },
+            },
+          },
+        });
+      });
+    } catch (error) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('Employee code, email, or login already exists');
+      }
+      throw error;
+    }
+  }
+
+  async getEmployeeById(id) {
+    const employee = await employeesModel.findById(id);
+    if (!employee) {
+      throw new NotFoundError('Employee not found');
+    }
+    return employee;
+  }
+
+  async listEmployees(query = {}) {
+    const pagination = getPagination(query);
+    const where = {};
+
+    if (typeof query.isActive === 'boolean') {
+      where.isActive = query.isActive;
+    }
+    if (query.departmentId) {
+      where.departmentId = query.departmentId;
+    }
+    if (query.designationId) {
+      where.designationId = query.designationId;
+    }
+    if (query.search) {
+      const search = escapeLikePattern(query.search);
+      where.OR = [
+        { employeeCode: { contains: search, mode: 'insensitive' } },
+        { firstName: { contains: search, mode: 'insensitive' } },
+        { lastName: { contains: search, mode: 'insensitive' } },
+        { email: { contains: search, mode: 'insensitive' } },
+      ];
+    }
+
+    const { items, total } = await employeesModel.findMany({
+      where,
+      skip: pagination.skip,
+      take: pagination.take,
+      orderBy: [{ [query.sortBy || 'firstName']: query.sortOrder || 'asc' }, { id: 'asc' }],
+    });
+
+    return {
+      items,
+      meta: getPaginationMeta({
+        page: pagination.page,
+        pageSize: pagination.pageSize,
+        total,
+      }),
+    };
+  }
+
+  async updateEmployee(id, payload) {
+    const employee = await this.getEmployeeById(id);
+
+    await this.assertUnique(payload, id);
+
+    if (payload.departmentId && payload.departmentId !== employee.departmentId) {
+      await this.assertActiveDepartment(payload.departmentId);
+    }
+    if (payload.designationId && payload.designationId !== employee.designationId) {
+      await this.assertActiveDesignation(payload.designationId);
+    }
+    if (payload.reportingManagerId !== undefined) {
+      await this.assertReportingManager(payload.reportingManagerId, id);
+    }
+
+    if (payload.email && payload.email !== employee.email && employee.userId) {
+      const sameUserEmail = await usersModel.findByEmail(payload.email);
+      if (sameUserEmail && sameUserEmail.id !== employee.userId) {
+        throw new ConflictError(`User email '${payload.email}' already exists`);
+      }
+    }
+
+    if (payload.isActive === false && employee.isActive) {
+      throw new ConflictError('Use DELETE to deactivate an employee');
+    }
+
+    const changes = {
+      ...(payload.employeeCode !== undefined ? { employeeCode: payload.employeeCode } : {}),
+      ...(payload.firstName !== undefined ? { firstName: payload.firstName } : {}),
+      ...(payload.lastName !== undefined ? { lastName: payload.lastName } : {}),
+      ...(payload.email !== undefined ? { email: payload.email } : {}),
+      ...(payload.phone !== undefined ? { phone: payload.phone || null } : {}),
+      ...(payload.departmentId !== undefined ? { departmentId: payload.departmentId } : {}),
+      ...(payload.designationId !== undefined ? { designationId: payload.designationId } : {}),
+      ...(payload.reportingManagerId !== undefined
+        ? { reportingManagerId: payload.reportingManagerId }
+        : {}),
+      ...(payload.dateOfJoining !== undefined ? { dateOfJoining: toDateOnly(payload.dateOfJoining) } : {}),
+      ...(payload.employmentType !== undefined ? { employmentType: payload.employmentType } : {}),
+      ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
+    };
+
+    const userChanges = employee.userId
+      ? {
+          ...(payload.firstName !== undefined ? { firstName: payload.firstName } : {}),
+          ...(payload.lastName !== undefined ? { lastName: payload.lastName } : {}),
+          ...(payload.email !== undefined ? { email: payload.email } : {}),
+          ...(payload.isActive === true ? { isActive: true } : {}),
+        }
+      : null;
+
+    return employeesModel.updateById(
+      id,
+      changes,
+      userChanges && Object.keys(userChanges).length > 0 ? userChanges : null
+    );
+  }
+
+  async createLogin(id, { roleId, password }) {
+    const employee = await this.getEmployeeById(id);
+
+    if (!employee.isActive) {
+      throw new ConflictError('Activate the employee before creating a login');
+    }
+    if (employee.userId) {
+      throw new ConflictError('Employee already has a login');
+    }
+
+    const user = await this.buildUserData({
+      email: employee.email,
+      firstName: employee.firstName,
+      lastName: employee.lastName,
+      roleId,
+      password,
+    });
+
+    const result = await employeesModel.createLogin(id, user);
+    if (result.status === 'missing') {
+      throw new NotFoundError('Employee not found');
+    }
+    if (result.status === 'linked') {
+      throw new ConflictError('Employee already has a login');
+    }
+
+    logger.info('Login created for employee', { employeeId: id, userId: result.employee.userId });
+    return result.employee;
+  }
+
+  async deactivateEmployee(id, actor) {
+    const employee = await this.getEmployeeById(id);
+
+    if (!employee.isActive) {
+      throw new ConflictError('Employee is already inactive');
+    }
+
+    if (employee.userId && employee.userId === actor.id) {
+      throw new ForbiddenError('You cannot deactivate your own employee record');
+    }
+
+    if (employee.user?.role?.code === SYSTEM_ROLE_CODES.ADMIN && employee.user.isActive) {
+      const activeAdmins = await employeesModel.countActiveAdmins(employee.user.role.id);
+      if (activeAdmins <= 1) {
+        throw new ForbiddenError('The last active admin cannot be deactivated');
+      }
+    }
+
+    const deactivated = await employeesModel.deactivateWithUser(
+      id,
+      SESSION_END_REASONS.USER_DEACTIVATED
+    );
+
+    if (!deactivated) {
+      throw new ConflictError('Employee is already inactive');
+    }
+
+    return deactivated;
   }
 }
 

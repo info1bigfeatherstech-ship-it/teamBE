@@ -172,6 +172,37 @@ All `/users` routes require `ADMIN`.
 
 `code` is unique, and `name` is unique ignoring case.
 
+## Designations APIs
+
+`ADMIN` and `HR` can read and write. `MANAGER` can only read.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/organization/designations` | Create designation |
+| GET | `/organization/designations` | List designations (`page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder`) |
+| GET | `/organization/designations/:id` | Get designation by id |
+| PATCH | `/organization/designations/:id` | Update or reactivate designation |
+| DELETE | `/organization/designations/:id` | Deactivate designation |
+
+`code` is unique, and `name` is unique ignoring case.
+
+## Employees APIs
+
+`ADMIN` and `HR` can read and write. `MANAGER` can only read.
+
+An employee is the HR record. A user is the login. Creating an employee can also create the login, and the login uses the employee email.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/employees` | Create employee, optionally with a login |
+| GET | `/employees` | List employees (`page`, `pageSize`, `search`, `departmentId`, `designationId`, `isActive`, `sortBy`, `sortOrder`) |
+| GET | `/employees/:id` | Get employee by id |
+| PATCH | `/employees/:id` | Update or reactivate employee |
+| POST | `/employees/:id/login` | Create a login for an employee who does not have one |
+| DELETE | `/employees/:id` | Deactivate employee and the linked login |
+
+Department and designation must be active. A department or designation with active employees cannot be deactivated.
+
 ## Validation errors
 
 Invalid input returns `422`. `fieldErrors` keys match the input names; errors about the whole request go to `formErrors`.

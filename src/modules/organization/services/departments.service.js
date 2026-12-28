@@ -73,9 +73,39 @@ class DepartmentsService {
     };
   }
 
+  async assertCanDeactivate(id) {
+    const result = await departmentsModel.deactivateIfUnused(id);
+
+    if (result.status === 'missing') {
+      throw new NotFoundError('Department not found');
+    }
+    if (result.status === 'inactive') {
+      throw new ConflictError('Department is already inactive');
+    }
+    if (result.status === 'in_use') {
+      throw new ConflictError('Department has active employees and cannot be deactivated');
+    }
+
+    return result.department;
+  }
+
   async updateDepartment(id, payload) {
-    await this.getDepartmentById(id);
+    const department = await this.getDepartmentById(id);
     await this.assertUnique(payload, id);
+
+    if (payload.isActive === false && department.isActive) {
+      const deactivated = await this.assertCanDeactivate(id);
+      const rest = { ...payload };
+      delete rest.isActive;
+      if (Object.keys(rest).length === 0) {
+        return deactivated;
+      }
+      return departmentsModel.updateById(id, {
+        ...(rest.name !== undefined ? { name: rest.name } : {}),
+        ...(rest.code !== undefined ? { code: rest.code } : {}),
+        ...(rest.description !== undefined ? { description: rest.description || null } : {}),
+      });
+    }
 
     return departmentsModel.updateById(id, {
       ...(payload.name !== undefined ? { name: payload.name } : {}),
@@ -86,13 +116,7 @@ class DepartmentsService {
   }
 
   async deactivateDepartment(id) {
-    const department = await this.getDepartmentById(id);
-
-    if (!department.isActive) {
-      throw new ConflictError('Department is already inactive');
-    }
-
-    return departmentsModel.updateById(id, { isActive: false });
+    return this.assertCanDeactivate(id);
   }
 }
 
