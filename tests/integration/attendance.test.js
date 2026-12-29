@@ -247,6 +247,7 @@ describe('Attendance API', () => {
   after(async () => {
     const prisma = getRequiredPrisma();
     const own = { employee: { employeeCode: { startsWith: RUN } } };
+    await prisma.punchCorrection.deleteMany({ where: own });
     await prisma.attendanceDay.deleteMany({ where: own });
     await prisma.punch.deleteMany({ where: own });
     await prisma.employeeShiftAssignment.deleteMany({ where: own });

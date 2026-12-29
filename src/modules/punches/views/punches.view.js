@@ -25,6 +25,7 @@ function one(punch) {
       : null,
     method: punch.method,
     source: punch.source,
+    isIgnored: punch.isIgnored,
     deviceId: punch.deviceId,
     siteId: punch.siteId,
     vendor: punch.vendor,

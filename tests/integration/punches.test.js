@@ -91,6 +91,7 @@ describe('Punches API', () => {
 
   after(async () => {
     const prisma = getRequiredPrisma();
+    await prisma.punchCorrection.deleteMany({ where: { employee: { employeeCode: { startsWith: RUN } } } });
     await prisma.attendanceDay.deleteMany({ where: { employee: { employeeCode: { startsWith: RUN } } } });
     await prisma.punch.deleteMany({ where: { employeeCode: { startsWith: RUN } } });
     await prisma.employeeShiftAssignment.deleteMany({

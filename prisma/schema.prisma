@@ -45,6 +45,7 @@ model User {
   refreshTokens              RefreshToken[]
   employee                   Employee?
   recordedPunches            Punch[]
+  punchCorrections           PunchCorrection[]
 
   @@index([roleId])
   @@index([isActive])
@@ -116,6 +117,7 @@ model Employee {
   shiftAssignments   EmployeeShiftAssignment[]
   punches            Punch[]
   attendanceDays     AttendanceDay[]
+  punchCorrections   PunchCorrection[]
 
   @@index([departmentId])
   @@index([designationId])
@@ -179,7 +181,7 @@ enum PunchSource {
   SIMULATOR
 }
 
-/// Immutable office punch. Corrections later add a new approved record; they do not edit this row.
+/// Immutable office punch. Corrections add a new punch or mark one ignored; they never edit punch time.
 /// rawEventId is unique when present, through punches_raw_event_id_key in the migration.
 model Punch {
   id               String      @id @default(uuid()) @db.Uuid
@@ -200,7 +202,10 @@ model Punch {
   rawEventId       String?     @map("raw_event_id") @db.VarChar(80)
   recordedByUserId String?     @map("recorded_by_user_id") @db.Uuid
   recordedBy       User?       @relation(fields: [recordedByUserId], references: [id], onDelete: Restrict)
+  /// True while attendance calculation must skip this punch. Only a correction may change it.
+  isIgnored        Boolean     @default(false) @map("is_ignored")
   createdAt        DateTime    @default(now()) @map("created_at")
+  corrections      PunchCorrection[]
 
   @@unique([employeeId, punchedAt, source])
   @@index([employeeId, punchedAt])
@@ -209,7 +214,41 @@ model Punch {
   @@index([shiftDate])
   @@index([shiftId])
   @@index([source])
+  @@index([employeeId, shiftDate, isIgnored])
   @@map("punches")
+}
+
+enum PunchCorrectionType {
+  ADD
+  IGNORE
+  RESTORE
+}
+
+/// Audit record of an HR correction. The punch row itself is never rewritten.
+model PunchCorrection {
+  id                    String               @id @default(uuid()) @db.Uuid
+  type                  PunchCorrectionType
+  employeeId            String               @map("employee_id") @db.Uuid
+  employee              Employee             @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  punchId               String               @map("punch_id") @db.Uuid
+  punch                 Punch                @relation(fields: [punchId], references: [id], onDelete: Restrict)
+  shiftDate             DateTime             @map("shift_date") @db.Date
+  reason                String               @db.VarChar(500)
+  previousStatus        AttendanceStatus?    @map("previous_status")
+  newStatus             AttendanceStatus?    @map("new_status")
+  previousPunchCount    Int                  @default(0) @map("previous_punch_count")
+  newPunchCount         Int                  @default(0) @map("new_punch_count")
+  previousWorkedMinutes Int                  @default(0) @map("previous_worked_minutes")
+  newWorkedMinutes      Int                  @default(0) @map("new_worked_minutes")
+  createdByUserId       String               @map("created_by_user_id") @db.Uuid
+  createdBy             User                 @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdAt             DateTime             @default(now()) @map("created_at")
+
+  @@index([employeeId, createdAt])
+  @@index([punchId, createdAt])
+  @@index([shiftDate])
+  @@index([type, createdAt])
+  @@map("punch_corrections")
 }
 
 enum AttendanceStatus {

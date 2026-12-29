@@ -60,7 +60,7 @@ Route → Validator → Controller → Service → Model → Database
 | `devices` | Office terminal registry |
 | `punches` | Immutable punch events |
 | `attendance` | Daily attendance calculation |
-| `corrections` | Punch correction requests and approval |
+| `corrections` | HR punch corrections and audit history |
 | `leaves` | Leave types, balances, requests |
 | `payroll` | Salary, deductions, payslips |
 | `tasks` | Tasks and projects |
@@ -236,7 +236,7 @@ Until office machines are connected, `ADMIN` or `HR` records `SIMULATOR` or `MAN
 | Method | Endpoint | Purpose |
 |---|---|---|
 | POST | `/punches` | Record a punch |
-| GET | `/punches` | List punches (`employeeId`, `employeeCode`, `source`, `method`, `from`, `to`) |
+| GET | `/punches` | List punches (`employeeId`, `employeeCode`, `source`, `method`, `isIgnored`, `from`, `to`) |
 | GET | `/punches/:id` | Get punch by id |
 
 A shift assignment cannot start on or before a date that already has punches.
@@ -256,6 +256,22 @@ Attendance is recalculated whenever a punch is recorded, and an hourly job close
 | GET | `/attendance/me` | Own attendance days |
 | GET | `/attendance/me/summary` | Own attendance totals |
 | GET | `/attendance/me/:id` | Own attendance day with its punch timeline |
+
+## Corrections APIs
+
+`ADMIN` and `HR` can correct punches. `MANAGER` can read corrections. Any login linked to an employee can read its own corrections.
+
+A punch is never edited or deleted. Adding a missing punch creates a `MANUAL` punch. Ignoring a punch sets `isIgnored` so attendance skips it. Restoring brings it back. Each action needs a reason and recalculates that day's attendance.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| POST | `/corrections/add` | Add a missing punch (`employeeId`, `punchedAt`, `reason`) |
+| POST | `/corrections/ignore` | Ignore a punch (`punchId`, `reason`) |
+| POST | `/corrections/restore` | Restore an ignored punch (`punchId`, `reason`) |
+| GET | `/corrections` | List corrections (`employeeId`, `punchId`, `type`, `from`, `to`) |
+| GET | `/corrections/:id` | Get one correction |
+| GET | `/corrections/me` | Own corrections |
+| GET | `/corrections/me/:id` | Own correction by id |
 
 ## Validation errors
 

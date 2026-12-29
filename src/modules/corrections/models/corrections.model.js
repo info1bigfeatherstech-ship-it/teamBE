@@ -1,13 +1,258 @@
-/**
- * Corrections data access.
- * Prisma queries for this module belong here.
- */
+const { getRequiredPrisma } = require('../../../config/database');
+const { mapPrismaError } = require('../../../common/errors/prisma-error');
+const { toDateOnly, formatDateOnly, addDays } = require('../../shifts/utils/shift-time');
+const { officeDateOf, officeTimeOf, resolveShiftDate } = require('../../punches/utils/punch-time');
+const attendanceModel = require('../../attendance/models/attendance.model');
+const employeeSelect = {
+  id: true,
+  employeeCode: true,
+  firstName: true,
+  lastName: true,
+  isActive: true,
+};
+
+const punchInclude = {
+  employee: { select: employeeSelect },
+  shift: {
+    select: {
+      id: true,
+      name: true,
+      code: true,
+      startTime: true,
+      endTime: true,
+      crossesMidnight: true,
+    },
+  },
+};
+
+const correctionInclude = {
+  employee: { select: employeeSelect },
+  punch: { include: punchInclude },
+  createdBy: { select: { id: true, email: true, firstName: true, lastName: true } },
+};
+
+function snapshot(day) {
+  return {
+    status: day?.status || null,
+    punchCount: day?.punchCount || 0,
+    workedMinutes: day?.workedMinutes || 0,
+  };
+}
+
 class CorrectionsModel {
+  get db() {
+    return getRequiredPrisma();
+  }
+
   async getStatus(moduleName) {
-    return {
-      module: moduleName,
-      persistence: 'pending',
-    };
+    return { module: moduleName, persistence: 'ready' };
+  }
+
+  async lockEmployee(tx, employeeId) {
+    const [row] = await tx.$queryRaw`
+      SELECT id, employee_code AS "employeeCode", is_active AS "isActive", date_of_joining AS "dateOfJoining"
+      FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
+    `;
+    return row || null;
+  }
+
+  async findAssignmentOnDate(tx, employeeId, dateOnly) {
+    const date = toDateOnly(dateOnly);
+    return tx.employeeShiftAssignment.findFirst({
+      where: {
+        employeeId,
+        effectiveFrom: { lte: date },
+        OR: [{ effectiveTo: null }, { effectiveTo: { gte: date } }],
+      },
+      include: { shift: true },
+    });
+  }
+
+  async readDay(tx, employeeId, shiftDate) {
+    return tx.attendanceDay.findUnique({
+      where: { employeeId_date: { employeeId, date: toDateOnly(shiftDate) } },
+      select: { status: true, punchCount: true, workedMinutes: true },
+    });
+  }
+
+  async writeCorrection(tx, data) {
+    return tx.punchCorrection.create({ data, include: correctionInclude });
+  }
+
+  /**
+   * Adds a MANUAL punch, recalculates that shift date, and stores the audit row
+   * under the employee row lock.
+   */
+  async addPunch({ employeeId, punchedAt, reason, actorId }) {
+    try {
+      return await this.db.$transaction(
+        async (tx) => {
+          const employee = await this.lockEmployee(tx, employeeId);
+          if (!employee) {
+            return { status: 'employee_missing' };
+          }
+
+          const officeDate = officeDateOf(punchedAt);
+          const joining = formatDateOnly(employee.dateOfJoining);
+          if (officeDate < joining) {
+            return { status: 'before_joining' };
+          }
+
+          const previousDate = addDays(officeDate, -1);
+          const todayAssignment = await this.findAssignmentOnDate(tx, employee.id, officeDate);
+          const yesterdayAssignment = await this.findAssignmentOnDate(tx, employee.id, previousDate);
+          const resolved = resolveShiftDate({
+            officeDate,
+            officeTime: officeTimeOf(punchedAt),
+            todayAssignment,
+            yesterdayAssignment,
+          });
+          if (!resolved) {
+            return { status: 'no_shift' };
+          }
+          if (resolved.shiftDate < joining) {
+            return { status: 'before_joining' };
+          }
+
+          const samePunch = await tx.punch.findFirst({
+            where: { employeeId: employee.id, punchedAt, source: 'MANUAL' },
+          });
+          if (samePunch) {
+            return { status: 'duplicate_punch' };
+          }
+
+          const before = snapshot(await this.readDay(tx, employee.id, resolved.shiftDate));
+          const punch = await tx.punch.create({
+            data: {
+              employeeId: employee.id,
+              employeeCode: employee.employeeCode,
+              punchedAt,
+              officeDate: toDateOnly(officeDate),
+              shiftDate: toDateOnly(resolved.shiftDate),
+              shiftId: resolved.assignment.shiftId,
+              method: 'MANUAL',
+              source: 'MANUAL',
+              recordedByUserId: actorId,
+            },
+          });
+
+          await attendanceModel.recalculateInTransaction(tx, employee, resolved.shiftDate, resolved.shiftDate);
+          const after = snapshot(await this.readDay(tx, employee.id, resolved.shiftDate));
+          const correction = await this.writeCorrection(tx, {
+            type: 'ADD',
+            employeeId: employee.id,
+            punchId: punch.id,
+            shiftDate: toDateOnly(resolved.shiftDate),
+            reason,
+            previousStatus: before.status,
+            newStatus: after.status,
+            previousPunchCount: before.punchCount,
+            newPunchCount: after.punchCount,
+            previousWorkedMinutes: before.workedMinutes,
+            newWorkedMinutes: after.workedMinutes,
+            createdByUserId: actorId,
+          });
+          return { status: 'ok', correction };
+        },
+        { timeout: 15000 }
+      );
+    } catch (error) {
+      if (error?.code === 'P2002') {
+        return { status: 'duplicate_punch' };
+      }
+      throw mapPrismaError(error, 'Failed to add a corrected punch');
+    }
+  }
+
+  async setIgnored({ punchId, ignored, type, reason, actorId }) {
+    try {
+      return await this.db.$transaction(
+        async (tx) => {
+          const found = await tx.punch.findUnique({
+            where: { id: punchId },
+            select: { employeeId: true },
+          });
+          if (!found) {
+            return { status: 'punch_missing' };
+          }
+
+          const employee = await this.lockEmployee(tx, found.employeeId);
+          if (!employee) {
+            return { status: 'employee_missing' };
+          }
+
+          const [locked] = await tx.$queryRaw`
+            SELECT id, shift_date AS "shiftDate", is_ignored AS "isIgnored"
+            FROM punches WHERE id = ${punchId}::uuid FOR UPDATE
+          `;
+          if (!locked) {
+            return { status: 'punch_missing' };
+          }
+          if (ignored && locked.isIgnored) {
+            return { status: 'already_ignored' };
+          }
+          if (!ignored && !locked.isIgnored) {
+            return { status: 'not_ignored' };
+          }
+
+          const shiftDate = formatDateOnly(locked.shiftDate);
+          const before = snapshot(await this.readDay(tx, employee.id, shiftDate));
+          await tx.punch.update({ where: { id: punchId }, data: { isIgnored: ignored } });
+          await attendanceModel.recalculateInTransaction(tx, employee, shiftDate, shiftDate);
+          const after = snapshot(await this.readDay(tx, employee.id, shiftDate));
+
+          const correction = await this.writeCorrection(tx, {
+            type,
+            employeeId: employee.id,
+            punchId,
+            shiftDate: toDateOnly(shiftDate),
+            reason,
+            previousStatus: before.status,
+            newStatus: after.status,
+            previousPunchCount: before.punchCount,
+            newPunchCount: after.punchCount,
+            previousWorkedMinutes: before.workedMinutes,
+            newWorkedMinutes: after.workedMinutes,
+            createdByUserId: actorId,
+          });
+          return { status: 'ok', correction };
+        },
+        { timeout: 15000 }
+      );
+    } catch (error) {
+      throw mapPrismaError(error, `Failed to ${type.toLowerCase()} punch`);
+    }
+  }
+
+  async findById(id) {
+    try {
+      return await this.db.punchCorrection.findUnique({ where: { id }, include: correctionInclude });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch correction');
+    }
+  }
+
+  async findEmployeeByUserId(userId) {
+    try {
+      return await this.db.employee.findUnique({
+        where: { userId },
+        select: employeeSelect,
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch employee');
+    }
+  }
+
+  async findMany({ where, skip, take, orderBy }) {
+    try {
+      const [items, total] = await this.db.$transaction([
+        this.db.punchCorrection.findMany({ where, skip, take, orderBy, include: correctionInclude }),
+        this.db.punchCorrection.count({ where }),
+      ]);
+      return { items, total };
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to list corrections');
+    }
   }
 }
 

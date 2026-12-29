@@ -89,6 +89,10 @@ const listPunchesSchema = z.object({
       employeeCode: employeeCodeSchema.optional(),
       source: z.enum(PUNCH_SOURCES, 'Source must be TERMINAL, MANUAL, or SIMULATOR').optional(),
       method: z.enum(PUNCH_METHODS, 'Method must be FINGERPRINT, FACE, or MANUAL').optional(),
+      isIgnored: z
+        .enum(['true', 'false'])
+        .optional()
+        .transform((value) => (value === undefined ? undefined : value === 'true')),
       from: z
         .string()
         .regex(DATE_ONLY_REGEX, 'from must be YYYY-MM-DD')

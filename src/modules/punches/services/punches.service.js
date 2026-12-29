@@ -80,6 +80,9 @@ class PunchesService {
     if (query.method) {
       where.method = query.method;
     }
+    if (typeof query.isIgnored === 'boolean') {
+      where.isIgnored = query.isIgnored;
+    }
     if (query.from || query.to) {
       where.punchedAt = {};
       if (query.from) {

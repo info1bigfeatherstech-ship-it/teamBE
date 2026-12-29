@@ -39,8 +39,8 @@ class AttendanceModel {
   /**
    * Recalculates one employee inside the caller's transaction.
    * The caller must already hold the employee row lock.
-   * Inactive employees are recalculated only on days that have punches.
-   * A provisional day that no longer applies is removed.
+   * Inactive employees are recalculated only on days that have counted punches,
+   * or that already have an attendance row. A provisional day that no longer applies is removed.
    */
   async recalculateInTransaction(tx, employee, from, to, now = new Date()) {
     const joining = formatDateOnly(employee.dateOfJoining);
@@ -63,7 +63,7 @@ class AttendanceModel {
     }
 
     const punches = await tx.punch.findMany({
-      where: { employeeId: employee.id, shiftDate: range },
+      where: { employeeId: employee.id, shiftDate: range, isIgnored: false },
       select: { punchedAt: true, shiftDate: true },
       orderBy: { punchedAt: 'asc' },
     });
@@ -76,11 +76,14 @@ class AttendanceModel {
       punchesByDate.get(key).push(punch);
     }
 
-    const openRows = await tx.attendanceDay.findMany({
-      where: { employeeId: employee.id, date: range, isFinalized: false },
-      select: { id: true, date: true },
+    const existingRows = await tx.attendanceDay.findMany({
+      where: { employeeId: employee.id, date: range },
+      select: { id: true, date: true, isFinalized: true },
     });
-    const openDays = new Map(openRows.map((row) => [formatDateOnly(row.date), row.id]));
+    const existingDays = new Set(existingRows.map((row) => formatDateOnly(row.date)));
+    const openDays = new Map(
+      existingRows.filter((row) => !row.isFinalized).map((row) => [formatDateOnly(row.date), row.id])
+    );
     const dropOpenDay = async (date) => {
       if (openDays.has(date)) {
         await tx.attendanceDay.delete({ where: { id: openDays.get(date) } });
@@ -94,9 +97,13 @@ class AttendanceModel {
         continue;
       }
       const dayPunches = punchesByDate.get(date) || [];
+      // Inactive staff are not marked absent on days they never had a record.
+      // An open empty day is dropped. A finalized day is recalculated after every counted punch is ignored.
       if (!employee.isActive && dayPunches.length === 0) {
-        await dropOpenDay(date);
-        continue;
+        if (!existingDays.has(date) || openDays.has(date)) {
+          await dropOpenDay(date);
+          continue;
+        }
       }
 
       const result = calculateAttendanceDay({ date, shift: assignment.shift, punches: dayPunches, now });
@@ -249,7 +256,7 @@ class AttendanceModel {
             return null;
           }
           const punches = await tx.punch.findMany({
-            where: { employeeId: record.employeeId, shiftDate: record.date },
+            where: { employeeId: record.employeeId, shiftDate: record.date, isIgnored: false },
             select: { id: true, punchedAt: true, method: true, source: true },
             orderBy: [{ punchedAt: 'asc' }, { id: 'asc' }],
           });

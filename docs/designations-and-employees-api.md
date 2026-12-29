@@ -43,13 +43,14 @@ An employee can exist without a login. Create an employee's login with the emplo
 |---|---|---|---|---|
 | Read departments, designations, employees | Yes | Yes | Yes | No |
 | Create, update, deactivate them | Yes | Yes | No | No |
-| Read shifts, punches, attendance | Yes | Yes | Yes | No |
-| Manage shifts, record punches, calculate attendance | Yes | Yes | No | No |
+| Read shifts, punches, attendance, corrections | Yes | Yes | Yes | No |
+| Manage shifts, record punches, calculate attendance, correct punches | Yes | Yes | No | No |
 | Give an employee login the `EMPLOYEE` or `MANAGER` role | Yes | Yes | No | No |
 | Give an employee login `ADMIN`, `HR`, or a custom role | Yes | No | No | No |
 | Link an existing user to an employee | Yes | No | No | No |
 | Manage `/users` | Yes | No | No | No |
 | Read own attendance with `/attendance/me` | Yes | Yes | Yes | Yes |
+| Read own corrections with `/corrections/me` | Yes | Yes | Yes | Yes |
 
 `MANAGER` and `EMPLOYEE` receive `403` on write calls. Missing or expired login receives `401`.
 
@@ -118,7 +119,8 @@ If a call returns `403` with `code: "PASSWORD_CHANGE_REQUIRED"`, open the change
 6. Shift screen: create shifts, then assign a shift to an employee from a date.
 7. Punch screen: view punches. Until machines are connected, ADMIN or HR can record test punches.
 8. Attendance screen: view daily attendance and the monthly summary.
-9. Employee self-service: show `/attendance/me` and `/attendance/me/summary`.
+9. Correction screen: ADMIN or HR adds a missing punch, ignores a wrong punch, or restores an ignored punch. Reason is required.
+10. Employee self-service: show `/attendance/me`, `/attendance/me/summary`, and `/corrections/me`.
 
 Dropdown calls:
 
@@ -650,6 +652,7 @@ Success: `201`. Recording a punch also updates that day's attendance.
 | `employeeCode` | Employee code | All |
 | `source` | `TERMINAL`, `MANUAL`, `SIMULATOR` | All |
 | `method` | `FINGERPRINT`, `FACE`, `MANUAL` | All |
+| `isIgnored` | `true` or `false` | Both |
 | `from` | `YYYY-MM-DD`, office date | - |
 | `to` | `YYYY-MM-DD`, office date | - |
 | `sortBy` | `punchedAt`, `officeDate`, `createdAt` | `punchedAt` |
@@ -684,6 +687,7 @@ To see one employee's punches, use `/punches?employeeId=<employee-uuid>`.
   },
   "method": "FINGERPRINT",
   "source": "SIMULATOR",
+  "isIgnored": false,
   "deviceId": null,
   "siteId": null,
   "vendor": null,
@@ -947,6 +951,131 @@ Any logged-in user linked to an employee can call these.
 
 `/attendance/me/summary` returns one summary object with `from` and `to` added. It returns zero totals when there are no records. `/attendance/me/:id` takes an `id` from `/attendance/me` and returns `404` for another employee's record. All three return `404` when the login is not linked to an employee.
 
+Ignored punches are left out of attendance calculation and the punch timeline. They still appear in `/punches`.
+
+## Punch corrections
+
+A recorded punch is never edited or deleted. ADMIN and HR correct attendance by adding a missing punch, ignoring a wrong punch, or restoring an ignored punch. Each action stores a reason and recalculates that day's attendance immediately.
+
+MANAGER can read corrections. An employee can read only their own corrections. Only ADMIN and HR can create them.
+
+### Add a missing punch
+
+`POST /corrections/add`
+
+```json
+{
+  "employeeId": "employee-uuid",
+  "punchedAt": "2026-12-28T18:30:00+05:30",
+  "reason": "Forgot checkout punch"
+}
+```
+
+| Field | Required | Rule |
+|---|---|---|
+| `employeeId` | Yes | UUID |
+| `punchedAt` | Yes | ISO datetime with timezone. Cannot be in the future |
+| `reason` | Yes | 5-500 characters |
+
+The added punch uses `method` `MANUAL` and `source` `MANUAL`. Shift date follows the same night-shift rule as `/punches`. Success: `201`.
+
+### Ignore a punch
+
+`POST /corrections/ignore`
+
+```json
+{
+  "punchId": "punch-uuid",
+  "reason": "Test punch recorded by mistake"
+}
+```
+
+The punch stays in the database with `isIgnored: true`. Attendance no longer counts it. Success: `201`. Ignoring an already ignored punch returns `409`.
+
+### Restore a punch
+
+`POST /corrections/restore`
+
+```json
+{
+  "punchId": "punch-uuid",
+  "reason": "Punch was valid after all"
+}
+```
+
+Only an ignored punch can be restored. Success: `201`. Restoring a punch that is not ignored returns `409`.
+
+To undo an added punch, ignore it. Do not delete it.
+
+### List
+
+`GET /corrections`
+
+| Query | Rule | Default |
+|---|---|---|
+| `page` | 1 or more | 1 |
+| `pageSize` | 1-100 | 20 |
+| `employeeId` | UUID | All |
+| `punchId` | UUID | All |
+| `type` | `ADD`, `IGNORE`, `RESTORE` | All |
+| `from` | `YYYY-MM-DD`, shift date | - |
+| `to` | `YYYY-MM-DD`, shift date | - |
+| `sortBy` | `createdAt`, `shiftDate` | `createdAt` |
+| `sortOrder` | `asc` or `desc` | `desc` |
+
+### Get one
+
+`GET /corrections/:id`
+
+### Correction object
+
+```json
+{
+  "id": "uuid",
+  "type": "ADD",
+  "employeeId": "employee-uuid",
+  "punchId": "punch-uuid",
+  "shiftDate": "2026-12-28",
+  "reason": "Forgot checkout punch",
+  "previousStatus": "MISSING_PUNCH",
+  "newStatus": "PRESENT",
+  "previousPunchCount": 1,
+  "newPunchCount": 2,
+  "previousWorkedMinutes": 0,
+  "newWorkedMinutes": 480,
+  "employee": {
+    "id": "employee-uuid",
+    "employeeCode": "EMP-001",
+    "firstName": "Rahul",
+    "lastName": "Sharma",
+    "fullName": "Rahul Sharma",
+    "isActive": true
+  },
+  "punch": {},
+  "createdBy": {
+    "id": "user-uuid",
+    "email": "hr@teamcentro.local",
+    "firstName": "HR",
+    "lastName": "User",
+    "fullName": "HR User"
+  },
+  "createdAt": "2026-12-28T14:00:00.000Z"
+}
+```
+
+`punch` is the same object as `GET /punches/:id`. `previousStatus` is `null` when that day had no attendance record yet.
+
+### Own corrections
+
+Any logged-in user linked to an employee can call these.
+
+| Method | URL | Query |
+|---|---|---|
+| GET | `/corrections/me` | Same as the list, without `employeeId` and `punchId` |
+| GET | `/corrections/me/:id` | None |
+
+`/corrections/me/:id` returns `404` for another employee's correction. Both return `404` when the login is not linked to an employee.
+
 ## Checks the form should handle
 
 | Action | Result |
@@ -973,6 +1102,9 @@ Any logged-in user linked to an employee can call these.
 | Duplicate punch, inactive employee, or no shift for the punch | `409` |
 | Attendance for a future date or too long a range | `422` |
 | Calculate attendance for an employee without a shift | `409` |
+| Correction without a reason, or with a punch time that has no timezone | `422` |
+| Future punch, duplicate corrected punch, ignore an ignored punch, or restore a punch that is not ignored | `409` |
+| MANAGER or EMPLOYEE tries to create a correction | `403` |
 
 ## Suggested screens
 
@@ -986,4 +1118,5 @@ Any logged-in user linked to an employee can call these.
 8. Punches table with employee and date filters, plus a test-punch form for ADMIN and HR.
 9. Attendance table with date, department, employee, and status filters, and a calculate button.
 10. Monthly attendance summary.
-11. My attendance page for employees.
+11. Correction actions on a punch or attendance day: add missing punch, ignore, restore. Show the reason and before/after status.
+12. My attendance page for employees, with their correction history.
