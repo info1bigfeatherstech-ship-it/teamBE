@@ -275,30 +275,48 @@ A punch is never edited or deleted. Adding a missing punch creates a `MANUAL` pu
 
 ## Leaves APIs
 
-Any login can read leave types. `ADMIN` and `HR` manage types, balances, and requests. `MANAGER` can read requests and approve or reject direct reports. Any login linked to an employee can apply, view, and cancel its own pending leave.
+Any login can read leave types. `ADMIN` and `HR` create, update, and deactivate leave types, and they manage balances and requests for others. `MANAGER` can read requests and approve or reject direct reports. Any login linked to an employee can apply, view, and cancel its own pending leave.
 
 Seeded types are `CL`, `SL`, `EL` (paid) and `LWP` (unpaid). A paid request holds yearly balance as `pending`. Approval moves it to `used` and recalculates attendance up to today. Weekly offs are not charged. A request cannot cross a calendar year, overlap another pending or approved request, or start before joining. Half-day leave is one working day. `FIRST_HALF` and `SECOND_HALF` can share a date. Pending leave does not change attendance. Approved full-day leave with no punches becomes `LEAVE`. Approved half-day leave with no punches becomes `HALF_DAY`.
 
-| Method | Endpoint | Purpose |
-|---|---|---|
-| GET | `/leaves/types` | List leave types |
-| POST | `/leaves/types` | Create a leave type |
-| GET | `/leaves/types/:id` | Get a leave type |
-| PATCH | `/leaves/types/:id` | Update a leave type |
-| DELETE | `/leaves/types/:id` | Deactivate a leave type |
-| GET | `/leaves/balances` | Yearly balances (`employeeId`, `year`) |
-| PUT | `/leaves/balances` | Set allocated days (`employeeId`, `leaveTypeId`, `year`, `allocated`) |
-| GET | `/leaves/me/balances` | Own yearly balances (`year`) |
-| POST | `/leaves` | Apply leave for an employee |
-| POST | `/leaves/me` | Apply own leave |
-| GET | `/leaves` | List requests (`employeeId`, `departmentId`, `leaveTypeId`, `status`, `from`, `to`) |
-| GET | `/leaves/:id` | Get one request |
-| POST | `/leaves/:id/approve` | Approve a pending request |
-| POST | `/leaves/:id/reject` | Reject a pending request (`note` required) |
-| POST | `/leaves/:id/cancel` | Cancel a pending or approved request |
-| GET | `/leaves/me` | Own requests |
-| GET | `/leaves/me/:id` | Own request by id |
-| POST | `/leaves/me/:id/cancel` | Cancel own pending request |
+| Method | Endpoint | Query or body | Who |
+|---|---|---|---|
+| GET | `/leaves/types` | Query optional: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder` | Any login |
+| POST | `/leaves/types` | Body: `name`, `code`, optional `description`, `isPaid`, `allowHalfDay` | ADMIN, HR |
+| GET | `/leaves/types/:id` | Path: type id | Any login |
+| PATCH | `/leaves/types/:id` | Body: any of `name`, `code`, `description`, `isPaid`, `allowHalfDay`, `isActive` | ADMIN, HR |
+| DELETE | `/leaves/types/:id` | No body | ADMIN, HR |
+| GET | `/leaves/balances` | Query required: `employeeId`, `year` | ADMIN, HR, MANAGER |
+| PUT | `/leaves/balances` | Body: `employeeId`, `leaveTypeId`, `year`, `allocated` | ADMIN, HR |
+| GET | `/leaves/me/balances` | Query required: `year` | Linked employee |
+| POST | `/leaves` | Body: `employeeId`, `leaveTypeId`, `from`, `to`, `reason`, optional `dayPart` | ADMIN, HR |
+| POST | `/leaves/me` | Body: `leaveTypeId`, `from`, `to`, `reason`, optional `dayPart` | Linked employee |
+| GET | `/leaves` | Query optional: `employeeId`, `departmentId`, `leaveTypeId`, `status`, `from`, `to`, `page`, `pageSize` | ADMIN, HR, MANAGER |
+| GET | `/leaves/:id` | Path: request id | ADMIN, HR, MANAGER |
+| POST | `/leaves/:id/approve` | Body optional: `note` | ADMIN, HR, reporting MANAGER |
+| POST | `/leaves/:id/reject` | Body required: `note` | ADMIN, HR, reporting MANAGER |
+| POST | `/leaves/:id/cancel` | No body | ADMIN, HR |
+| GET | `/leaves/me` | Query optional: `leaveTypeId`, `status`, `from`, `to` | Linked employee |
+| GET | `/leaves/me/:id` | Path: request id | Linked employee |
+| POST | `/leaves/me/:id/cancel` | No body | Own pending request |
+
+`GET /leaves/balances` without `employeeId` and `year` returns `422`. Use:
+
+```http
+GET /api/v1/leaves/balances?employeeId=<employee-id>&year=2026
+```
+
+Leave type CRUD is for `ADMIN` and `HR`. `DELETE /leaves/types/:id` deactivates the type. Send `PATCH /leaves/types/:id` with `{ "isActive": true }` to reactivate it.
+
+```json
+{
+  "name": "Compensatory Off",
+  "code": "CO",
+  "description": "Off against extra work",
+  "isPaid": true,
+  "allowHalfDay": true
+}
+```
 
 ## Validation errors
 

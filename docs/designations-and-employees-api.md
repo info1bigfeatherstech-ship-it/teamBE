@@ -1103,6 +1103,52 @@ Weekly offs inside the range are not charged. Every date in the range still need
 
 Nobody can approve or reject their own request. A manager can decide only a direct report. An employee can cancel only their own pending request. `ADMIN` and `HR` can cancel pending or approved leave.
 
+Every leaves call needs `Authorization: Bearer <accessToken>`. Query strings belong on GET. JSON bodies belong on POST and PUT.
+
+| Method | URL | Who | Query or body |
+|---|---|---|---|
+| GET | `/leaves/types` | Any login | Optional query: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder` |
+| POST | `/leaves/types` | ADMIN, HR | Body: `name`, `code`, optional `description`, `isPaid`, `allowHalfDay` |
+| GET | `/leaves/types/:id` | Any login | Path id only |
+| PATCH | `/leaves/types/:id` | ADMIN, HR | Body: any of `name`, `code`, `description`, `isPaid`, `allowHalfDay`, `isActive` |
+| DELETE | `/leaves/types/:id` | ADMIN, HR | No body |
+| GET | `/leaves/balances` | ADMIN, HR, MANAGER | Required query: `employeeId`, `year` |
+| PUT | `/leaves/balances` | ADMIN, HR | Body: `employeeId`, `leaveTypeId`, `year`, `allocated` |
+| GET | `/leaves/me/balances` | Linked employee | Required query: `year` |
+| POST | `/leaves` | ADMIN, HR | Body: `employeeId`, `leaveTypeId`, `from`, `to`, `reason`, optional `dayPart` |
+| POST | `/leaves/me` | Linked employee | Body: `leaveTypeId`, `from`, `to`, `reason`, optional `dayPart` |
+| GET | `/leaves` | ADMIN, HR, MANAGER | Optional query: `employeeId`, `departmentId`, `leaveTypeId`, `status`, `from`, `to` |
+| GET | `/leaves/:id` | ADMIN, HR, MANAGER | Path id only |
+| POST | `/leaves/:id/approve` | ADMIN, HR, reporting MANAGER | Optional body: `note` |
+| POST | `/leaves/:id/reject` | ADMIN, HR, reporting MANAGER | Required body: `note` |
+| POST | `/leaves/:id/cancel` | ADMIN, HR | No body |
+| GET | `/leaves/me` | Linked employee | Optional query: `leaveTypeId`, `status`, `from`, `to` |
+| GET | `/leaves/me/:id` | Linked employee | Path id only |
+| POST | `/leaves/me/:id/cancel` | Linked employee | No body. Pending only |
+
+`GET /leaves/balances` is a GET. Do not send a JSON body. Send both query values:
+
+```http
+GET /leaves/balances?employeeId=<employee-id>&year=2026
+```
+
+If `employeeId` or `year` is missing, the API returns `422`:
+
+```json
+{
+  "success": false,
+  "message": "Validation failed",
+  "code": "VALIDATION_ERROR",
+  "details": {
+    "formErrors": [],
+    "fieldErrors": {
+      "employeeId": ["This field is required"],
+      "year": ["Invalid input: expected number, received NaN"]
+    }
+  }
+}
+```
+
 ### Leave types
 
 Any login can list and read types.
@@ -1146,7 +1192,16 @@ Any login can list and read types.
 
 `name` is 2-80 characters. `code` is 2-50 characters, starts with a letter, and uses `A-Z`, `0-9`, and `_`. Duplicate name or code returns `409`.
 
-`PATCH /leaves/types/:id` accepts the same fields plus `isActive: true` to reactivate. Use `DELETE /leaves/types/:id` to deactivate. `isPaid` and `allowHalfDay` cannot change after the type has a balance or request. A type with pending requests cannot be deactivated.
+`PATCH /leaves/types/:id` is `ADMIN` and `HR` only. It accepts the same fields plus `isActive: true` to reactivate.
+
+```json
+{
+  "name": "Comp Off",
+  "description": "Updated description"
+}
+```
+
+`GET /leaves/types/:id` returns one type. `DELETE /leaves/types/:id` deactivates it and is `ADMIN` and `HR` only. The type stays in the database so old balances and requests remain valid. `isPaid` and `allowHalfDay` cannot change after the type has a balance or request. A type with pending requests cannot be deactivated. `MANAGER` and `EMPLOYEE` receive `403` on create, update, and deactivate.
 
 ### Balances
 
@@ -1350,6 +1405,8 @@ After approval, `GET /attendance` for a past or current date shows `LEAVE` or `H
 | Future punch, duplicate corrected punch, ignore an ignored punch, or restore a punch that is not ignored | `409` |
 | MANAGER or EMPLOYEE tries to create a correction | `403` |
 | Leave without a reason, invalid dates, or allocated days that are not half-day steps | `422` |
+| `GET /leaves/balances` without `employeeId` and `year` | `422` |
+| `GET /leaves/me/balances` without `year` | `422` |
 | Overlapping leave, insufficient balance, no shift, weekly-off-only range, joining date, year change, or inactive employee | `409` |
 | Decide own leave, manager decides someone else's report, or employee cancels approved leave | `403` |
 | Approve or reject a request that is not pending | `409` |
