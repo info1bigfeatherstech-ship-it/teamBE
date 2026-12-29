@@ -2,21 +2,40 @@ const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { revokeUserSessions } = require('../../../common/security/session');
 
-const userInclude = { role: true };
+const userInclude = { role: true, company: true };
 
 class AuthModel {
   get db() {
     return getRequiredPrisma();
   }
 
-  async findUserByEmail(email) {
+  async findCompanyByCode(code) {
     try {
-      return await this.db.user.findUnique({
-        where: { email },
+      return await this.db.company.findUnique({ where: { code } });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch company for login');
+    }
+  }
+
+  async findCompanyUser(companyId, email) {
+    try {
+      return await this.db.user.findFirst({
+        where: { companyId, email },
         include: userInclude,
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch user for login');
+    }
+  }
+
+  async findPlatformUser(email) {
+    try {
+      return await this.db.user.findFirst({
+        where: { companyId: null, email, role: { code: 'PLATFORM_ADMIN' } },
+        include: userInclude,
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch platform user for login');
     }
   }
 

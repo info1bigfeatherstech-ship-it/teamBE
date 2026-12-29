@@ -44,6 +44,7 @@ function readEnv() {
     apiPrefix: process.env.API_PREFIX || '/api/v1',
     trustProxy: toBoolean(process.env.TRUST_PROXY, isProduction),
     databaseUrl: process.env.DATABASE_URL || '',
+    appDbRole: process.env.APP_DB_ROLE === '' ? '' : process.env.APP_DB_ROLE || 'team_centro_app',
     corsOrigin: process.env.CORS_ORIGIN || 'http://localhost:5173',
     cookieSecret: process.env.COOKIE_SECRET || 'dev-cookie-secret',
     logLevel: process.env.LOG_LEVEL || (isProduction ? 'info' : 'debug'),

@@ -51,6 +51,7 @@ Route → Validator → Controller → Service → Model → Database
 | Module | Responsibility |
 |---|---|
 | `auth` | Login, tokens, session |
+| `companies` | Company tenants and platform-admin company management |
 | `users` | System users |
 | `roles` | Roles and permissions |
 | `employees` | Employee directory and profiles |
@@ -91,7 +92,10 @@ Route → Validator → Controller → Service → Model → Database
 
 ```env
 DATABASE_URL=postgresql://USER:PASSWORD@localhost:5432/team_centro?schema=public
+APP_DB_ROLE=team_centro_app
 ```
+
+The API connects with `DATABASE_URL`, then `SET ROLE` to `APP_DB_ROLE`. That role is not a superuser, so PostgreSQL row-level security applies. Migrations and seed still use `DATABASE_URL` as the owner.
 
 3. Apply schema and seed system roles:
 
@@ -118,7 +122,7 @@ Roles routes require a Bearer access token. `ADMIN` and `HR` can read roles. Onl
 
 | Method | Endpoint | Purpose |
 |---|---|---|
-| POST | `/auth/login` | Login: access token in JSON, refresh token in `httpOnly` cookie |
+| POST | `/auth/login` | Company login sends `companyCode`, `email`, and `password`. Platform admin omits `companyCode`. Access token in JSON, refresh token in `httpOnly` cookie |
 | POST | `/auth/refresh` | Rotate refresh token (read from cookie, no body) |
 | POST | `/auth/logout` | End this login (its access token stops working immediately) |
 | GET | `/auth/me` | Current user |
@@ -139,12 +143,60 @@ Codes a client should handle:
 
 Socket.IO needs the same access token: `io(url, { auth: { token: accessToken } })`.
 
-Default seeded admin:
+Company login body:
+
+```json
+{
+  "companyCode": "TEAMCENTRO",
+  "email": "admin@teamcentro.local",
+  "password": "Admin@12345"
+}
+```
+
+Platform admin login omits `companyCode`:
+
+```json
+{
+  "email": "platform@teamcentro.local",
+  "password": "Platform@12345"
+}
+```
+
+Default seeded company admin:
 
 ```text
+companyCode: TEAMCENTRO
 email: admin@teamcentro.local
 password: Admin@12345
 ```
+
+Default seeded platform admin:
+
+```text
+email: platform@teamcentro.local
+password: Platform@12345
+```
+
+A company login is bound to that company. Another company's ids return `404`. Platform admin can create companies, but cannot call company business APIs such as `/employees`.
+
+Isolation is enforced in layers:
+
+1. Every business query is scoped to the login company.
+2. Composite foreign keys reject a row that points at another company's department, employee, shift, leave type, punch, or user.
+3. PostgreSQL row-level security hides other companies even if a query forgets `company_id`.
+4. Prisma also stamps and filters `companyId` on tenant models. Raw SQL still depends on RLS, so the database role must not bypass RLS.
+
+## Companies APIs
+
+| Method | Endpoint | Who | Purpose |
+|---|---|---|---|
+| GET | `/companies/me` | Company login | Current company |
+| GET | `/companies` | PLATFORM_ADMIN | List companies |
+| POST | `/companies` | PLATFORM_ADMIN | Create company, default leave types, and first ADMIN |
+| GET | `/companies/:id` | PLATFORM_ADMIN | Get company by id |
+| PATCH | `/companies/:id` | PLATFORM_ADMIN | Update name, timezone, or active status |
+
+`POST /companies` body needs `name`, `code`, optional `timezone` (default `Asia/Kolkata`), and `admin.email`, `admin.firstName`, `admin.lastName`, `admin.password`. The first admin must change the temporary password after login.
 
 ## Users APIs
 

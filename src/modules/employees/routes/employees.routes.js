@@ -2,6 +2,7 @@ const { Router } = require('express');
 const employeesController = require('../controllers/employees.controller');
 const validate = require('../../../common/middleware/validate.middleware');
 const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
+const { requireCompany } = require('../../../common/middleware/company.middleware');
 const {
   createEmployeeSchema,
   updateEmployeeSchema,
@@ -17,7 +18,7 @@ const canWrite = authorize('ADMIN', 'HR');
 
 router.get('/status', employeesController.getStatus);
 
-router.use(authenticate);
+router.use(authenticate, requireCompany);
 
 router.get('/', canRead, validate(listEmployeesSchema), employeesController.list);
 router.get('/:id', canRead, validate(employeeIdSchema), employeesController.getById);

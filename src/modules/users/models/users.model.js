@@ -3,17 +3,19 @@ const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { revokeUserSessions } = require('../../../common/security/session');
 const { lockEmail } = require('../../../common/utils/email-lock');
 const { ConflictError, NotFoundError } = require('../../../common/errors/AppError');
+const { scopedWhere, withCompanyId, requireCompanyId } = require('../../../common/tenant/context');
 
 const IDENTITY_FIELDS = ['email', 'firstName', 'lastName'];
 
 const userInclude = {
   role: true,
+  company: true,
   employee: { select: { id: true, employeeCode: true, isActive: true } },
 };
 
 async function assertEmailFreeOfEmployee(tx, email) {
-  const employee = await tx.employee.findUnique({
-    where: { email },
+  const employee = await tx.employee.findFirst({
+    where: scopedWhere({ email }),
     select: { id: true, employeeCode: true, userId: true },
   });
   if (!employee) {
@@ -37,9 +39,10 @@ class UsersModel {
   async create(data) {
     try {
       return await this.db.$transaction(async (tx) => {
-        await lockEmail(tx, data.email);
+        const companyId = requireCompanyId();
+        await lockEmail(tx, data.email, companyId);
         await assertEmailFreeOfEmployee(tx, data.email);
-        return tx.user.create({ data, include: userInclude });
+        return tx.user.create({ data: withCompanyId(data), include: userInclude });
       });
     } catch (error) {
       if (error?.code === 'P2002') {
@@ -51,8 +54,8 @@ class UsersModel {
 
   async findById(id) {
     try {
-      return await this.db.user.findUnique({
-        where: { id },
+      return await this.db.user.findFirst({
+        where: scopedWhere({ id }),
         include: userInclude,
       });
     } catch (error) {
@@ -62,8 +65,8 @@ class UsersModel {
 
   async findByEmail(email) {
     try {
-      return await this.db.user.findUnique({
-        where: { email },
+      return await this.db.user.findFirst({
+        where: scopedWhere({ email }),
         include: userInclude,
       });
     } catch (error) {
@@ -73,9 +76,10 @@ class UsersModel {
 
   async findMany({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.user.findMany({ where, skip, take, orderBy, include: userInclude }),
-        this.db.user.count({ where }),
+        this.db.user.findMany({ where: scoped, skip, take, orderBy, include: userInclude }),
+        this.db.user.count({ where: scoped }),
       ]);
 
       return { items, total };
@@ -91,10 +95,13 @@ class UsersModel {
   async updateAccount(id, changes, endSessionsReason = null) {
     try {
       return await this.db.$transaction(async (tx) => {
+        const companyId = requireCompanyId();
         if (changes.email !== undefined) {
-          await lockEmail(tx, changes.email);
+          await lockEmail(tx, changes.email, companyId);
         }
-        const [locked] = await tx.$queryRaw`SELECT id FROM users WHERE id = ${id}::uuid FOR UPDATE`;
+        const [locked] = await tx.$queryRaw`
+          SELECT id FROM users WHERE id = ${id}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
+        `;
         if (!locked) {
           throw new NotFoundError('User not found');
         }
@@ -145,6 +152,10 @@ class UsersModel {
   async updateByIdAndEndSessions(id, data, reason) {
     try {
       return await this.db.$transaction(async (tx) => {
+        const existing = await tx.user.findFirst({ where: scopedWhere({ id }), select: { id: true } });
+        if (!existing) {
+          throw new NotFoundError('User not found');
+        }
         const user = await tx.user.update({ where: { id }, data, include: userInclude });
         await revokeUserSessions(tx, id, reason);
         return user;
@@ -157,10 +168,10 @@ class UsersModel {
   async countActiveAdmins(adminRoleId) {
     try {
       return await this.db.user.count({
-        where: {
+        where: scopedWhere({
           roleId: adminRoleId,
           isActive: true,
-        },
+        }),
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to count admin users');

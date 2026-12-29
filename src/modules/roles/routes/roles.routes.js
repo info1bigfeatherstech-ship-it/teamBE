@@ -2,6 +2,7 @@ const { Router } = require('express');
 const rolesController = require('../controllers/roles.controller');
 const validate = require('../../../common/middleware/validate.middleware');
 const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
+const { requireCompany } = require('../../../common/middleware/company.middleware');
 const {
   createRoleSchema,
   updateRoleSchema,
@@ -11,7 +12,7 @@ const {
 
 const router = Router();
 
-router.use(authenticate);
+router.use(authenticate, requireCompany);
 
 router.get('/', authorize('ADMIN', 'HR'), validate(listRolesSchema), rolesController.list);
 router.get('/:id', authorize('ADMIN', 'HR'), validate(roleIdSchema), rolesController.getById);

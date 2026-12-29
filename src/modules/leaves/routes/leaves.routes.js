@@ -2,6 +2,7 @@ const { Router } = require('express');
 const leavesController = require('../controllers/leaves.controller');
 const validate = require('../../../common/middleware/validate.middleware');
 const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
+const { requireCompany } = require('../../../common/middleware/company.middleware');
 const {
   createTypeSchema,
   updateTypeSchema,
@@ -26,7 +27,7 @@ const canDecide = authorize('ADMIN', 'HR', 'MANAGER');
 
 router.get('/status', leavesController.getStatus);
 
-router.use(authenticate);
+router.use(authenticate, requireCompany);
 
 router.get('/types', validate(listTypesSchema), leavesController.listTypes);
 router.post('/types', canWrite, validate(createTypeSchema), leavesController.createType);

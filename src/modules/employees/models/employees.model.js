@@ -4,6 +4,7 @@ const { ConflictError, NotFoundError, ForbiddenError } = require('../../../commo
 const { assertCanAssignRole, assertCanManageLogin } = require('../../roles/utils/role-policy');
 const { SYSTEM_ROLE_CODES } = require('../../roles/constants/roles.constants');
 const { lockEmail } = require('../../../common/utils/email-lock');
+const { scopedWhere, withCompanyId, requireCompanyId } = require('../../../common/tenant/context');
 const { revokeUserSessions } = require('../../../common/security/session');
 const { todayInCompany, toDateOnly } = require('../../shifts/utils/shift-time');
 
@@ -72,23 +73,28 @@ class EmployeesModel {
 
   /** Locks the row so a department cannot be deactivated between this check and the insert. */
   async lockDepartment(tx, id) {
+    const companyId = requireCompanyId();
     const [row] = await tx.$queryRaw`
-      SELECT id, is_active AS "isActive" FROM departments WHERE id = ${id}::uuid FOR UPDATE
+      SELECT id, is_active AS "isActive" FROM departments
+      WHERE id = ${id}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
     `;
     return row || null;
   }
 
   async lockDesignation(tx, id) {
+    const companyId = requireCompanyId();
     const [row] = await tx.$queryRaw`
-      SELECT id, is_active AS "isActive" FROM designations WHERE id = ${id}::uuid FOR UPDATE
+      SELECT id, is_active AS "isActive" FROM designations
+      WHERE id = ${id}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
     `;
     return row || null;
   }
 
   async lockEmployee(tx, id) {
+    const companyId = requireCompanyId();
     const [row] = await tx.$queryRaw`
       SELECT id, is_active AS "isActive", reporting_manager_id AS "reportingManagerId", user_id AS "userId"
-      FROM employees WHERE id = ${id}::uuid FOR UPDATE
+      FROM employees WHERE id = ${id}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
     `;
     return row || null;
   }
@@ -112,7 +118,7 @@ class EmployeesModel {
     const [login] = await tx.$queryRaw`
       SELECT u.id, u.is_active AS "isActive", u.role_id AS "roleId", r.code AS "roleCode"
       FROM users u JOIN roles r ON r.id = u.role_id
-      WHERE u.id = ${userId}::uuid
+      WHERE u.id = ${userId}::uuid AND u.company_id = ${requireCompanyId()}::uuid
       FOR UPDATE OF u
     `;
     return login || null;
@@ -120,7 +126,7 @@ class EmployeesModel {
 
   async findById(id) {
     try {
-      return await this.db.employee.findUnique({ where: { id }, include: employeeInclude() });
+      return await this.db.employee.findFirst({ where: scopedWhere({ id }), include: employeeInclude() });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee');
     }
@@ -128,7 +134,7 @@ class EmployeesModel {
 
   async findByCode(employeeCode) {
     try {
-      return await this.db.employee.findUnique({ where: { employeeCode } });
+      return await this.db.employee.findFirst({ where: scopedWhere({ employeeCode }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee by code');
     }
@@ -136,7 +142,7 @@ class EmployeesModel {
 
   async findByEmail(email) {
     try {
-      return await this.db.employee.findUnique({ where: { email } });
+      return await this.db.employee.findFirst({ where: scopedWhere({ email }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee by email');
     }
@@ -144,7 +150,7 @@ class EmployeesModel {
 
   async findByUserId(userId) {
     try {
-      return await this.db.employee.findUnique({ where: { userId } });
+      return await this.db.employee.findFirst({ where: scopedWhere({ userId }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee by user');
     }
@@ -152,8 +158,8 @@ class EmployeesModel {
 
   async findManagerLink(id) {
     try {
-      return await this.db.employee.findUnique({
-        where: { id },
+      return await this.db.employee.findFirst({
+        where: scopedWhere({ id }),
         select: { id: true, isActive: true, reportingManagerId: true },
       });
     } catch (error) {
@@ -163,9 +169,10 @@ class EmployeesModel {
 
   async findMany({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.employee.findMany({ where, skip, take, orderBy, include: employeeInclude() }),
-        this.db.employee.count({ where }),
+        this.db.employee.findMany({ where: scoped, skip, take, orderBy, include: employeeInclude() }),
+        this.db.employee.count({ where: scoped }),
       ]);
       return { items, total };
     } catch (error) {
@@ -177,7 +184,7 @@ class EmployeesModel {
     try {
       return await this.db.$transaction(async (tx) => {
         if (data.email !== undefined) {
-          await lockEmail(tx, data.email);
+          await lockEmail(tx, data.email, requireCompanyId());
         }
         const locked = await this.lockEmployee(tx, id);
         if (!locked) {
@@ -280,6 +287,7 @@ class EmployeesModel {
         const user = await tx.user.create({
           data: {
             ...userData,
+            companyId: requireCompanyId(),
             email: current.email,
             firstName: current.firstName,
             lastName: current.lastName,
@@ -304,7 +312,10 @@ class EmployeesModel {
     try {
       return await this.db.$transaction(async (tx) => {
         const current = await this.lockEmployeeForLogin(tx, employeeId, 'linking');
-        const [lockedUser] = await tx.$queryRaw`SELECT id FROM users WHERE id = ${userId}::uuid FOR UPDATE`;
+        const companyId = requireCompanyId();
+        const [lockedUser] = await tx.$queryRaw`
+          SELECT id FROM users WHERE id = ${userId}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
+        `;
         if (!lockedUser) {
           throw new NotFoundError('User not found');
         }
@@ -313,10 +324,14 @@ class EmployeesModel {
           select: {
             email: true,
             isActive: true,
+            companyId: true,
             role: { select: { isActive: true } },
             employee: { select: { employeeCode: true } },
           },
         });
+        if (user.companyId !== companyId) {
+          throw new NotFoundError('User not found');
+        }
 
         if (user.employee) {
           throw new ConflictError(`This user is already linked to employee ${user.employee.employeeCode}`);

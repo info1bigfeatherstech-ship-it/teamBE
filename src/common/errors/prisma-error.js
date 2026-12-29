@@ -18,8 +18,12 @@ function mapPrismaError(error, fallbackMessage = 'Database request failed') {
     return new NotFoundError('Resource not found');
   }
 
-  if (error.code === 'P2003') {
+  if (error.code === 'P2003' || error.code === '23503') {
     return new AppError('Related resource constraint failed', HTTP_STATUS.CONFLICT, null, ERROR_CODES.CONFLICT);
+  }
+
+  if (error.code === '42501' || /row-level security/i.test(error.message || '')) {
+    return new AppError('You do not have permission to perform this action', HTTP_STATUS.FORBIDDEN, null, ERROR_CODES.FORBIDDEN);
   }
 
   if (typeof error.code === 'string' && PRISMA_ERROR_CODE_REGEX.test(error.code)) {

@@ -4,6 +4,7 @@ const { toDateOnly, formatDateOnly, addDays } = require('../../shifts/utils/shif
 const { officeTimeOf, resolveShiftDate } = require('../utils/punch-time');
 const attendanceModel = require('../../attendance/models/attendance.model');
 const { lockMonths, monthsBetween, assertMonthsOpen } = require('../../months/utils/month-lock');
+const { scopedWhere, requireCompanyId } = require('../../../common/tenant/context');
 
 const punchInclude = {
   employee: {
@@ -38,7 +39,7 @@ class PunchesModel {
 
   async findById(id) {
     try {
-      return await this.db.punch.findUnique({ where: { id }, include: punchInclude });
+      return await this.db.punch.findFirst({ where: scopedWhere({ id }), include: punchInclude });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch punch');
     }
@@ -46,9 +47,10 @@ class PunchesModel {
 
   async findMany({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.punch.findMany({ where, skip, take, orderBy, include: punchInclude }),
-        this.db.punch.count({ where }),
+        this.db.punch.findMany({ where: scoped, skip, take, orderBy, include: punchInclude }),
+        this.db.punch.count({ where: scoped }),
       ]);
       return { items, total };
     } catch (error) {
@@ -86,11 +88,12 @@ class PunchesModel {
     try {
       return await this.db.$transaction(async (tx) => {
         // Night-shift checkout can belong to the previous day, so lock both months first.
-        await lockMonths(tx, monthsBetween(addDays(officeDate, -1), officeDate), 'share');
+        const companyId = requireCompanyId();
+        await lockMonths(tx, companyId, monthsBetween(addDays(officeDate, -1), officeDate), 'share');
 
         const [employee] = await tx.$queryRaw`
-          SELECT id, employee_code AS "employeeCode", is_active AS "isActive", date_of_joining AS "dateOfJoining"
-          FROM employees WHERE employee_code = ${employeeCode} FOR UPDATE
+          SELECT id, company_id AS "companyId", employee_code AS "employeeCode", is_active AS "isActive", date_of_joining AS "dateOfJoining"
+          FROM employees WHERE employee_code = ${employeeCode} AND company_id = ${companyId}::uuid FOR UPDATE
         `;
 
         if (!employee) {
@@ -121,10 +124,10 @@ class PunchesModel {
         if (resolved.shiftDate < joining) {
           return { status: 'before_joining' };
         }
-        await assertMonthsOpen(tx, resolved.shiftDate, resolved.shiftDate);
+        await assertMonthsOpen(tx, companyId, resolved.shiftDate, resolved.shiftDate);
 
         if (rawEventId) {
-          const sameEvent = await tx.punch.findFirst({ where: { rawEventId } });
+          const sameEvent = await tx.punch.findFirst({ where: { companyId, rawEventId } });
           if (sameEvent) {
             return { status: 'duplicate_event' };
           }
@@ -139,6 +142,7 @@ class PunchesModel {
 
         const punch = await tx.punch.create({
           data: {
+            companyId,
             employeeId: employee.id,
             employeeCode: employee.employeeCode,
             punchedAt,

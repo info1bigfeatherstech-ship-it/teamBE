@@ -2,6 +2,7 @@ const MODULE_NAME = 'roles';
 const ROUTE_PREFIX = '/roles';
 
 const SYSTEM_ROLE_CODES = {
+  PLATFORM_ADMIN: 'PLATFORM_ADMIN',
   ADMIN: 'ADMIN',
   HR: 'HR',
   MANAGER: 'MANAGER',

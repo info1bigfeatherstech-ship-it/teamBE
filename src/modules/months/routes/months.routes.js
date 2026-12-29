@@ -2,6 +2,7 @@ const { Router } = require('express');
 const monthsController = require('../controllers/months.controller');
 const validate = require('../../../common/middleware/validate.middleware');
 const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
+const { requireCompany } = require('../../../common/middleware/company.middleware');
 const { listSchema, monthParamSchema, closeSchema, reopenSchema } = require('../validators/months.validator');
 
 const router = Router();
@@ -11,7 +12,7 @@ const canReopen = authorize('ADMIN');
 
 router.get('/status', monthsController.getStatus);
 
-router.use(authenticate);
+router.use(authenticate, requireCompany);
 
 router.get('/', canRead, validate(listSchema), monthsController.list);
 router.get('/:month', canRead, validate(monthParamSchema), monthsController.getByMonth);

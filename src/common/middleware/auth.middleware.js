@@ -1,5 +1,6 @@
 const { UnauthorizedError, ForbiddenError } = require('../errors/AppError');
 const { resolveAccessToken } = require('../security/session');
+const { runWithTenant } = require('../tenant/context');
 
 function getBearerToken(req) {
   const header = req.headers.authorization;
@@ -10,7 +11,18 @@ function createAuthenticate(options) {
   return async function authenticateMiddleware(req, res, next) {
     try {
       req.user = await resolveAccessToken(getBearerToken(req), options);
-      return next();
+      if (req.user.companyId) {
+        return runWithTenant(
+          {
+            companyId: req.user.companyId,
+            companyCode: req.user.companyCode,
+            timezone: req.user.companyTimezone,
+            platformAdmin: false,
+          },
+          () => next()
+        );
+      }
+      return runWithTenant({ platformAdmin: true }, () => next());
     } catch (error) {
       return next(error);
     }

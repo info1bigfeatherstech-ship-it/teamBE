@@ -2,6 +2,7 @@ const { Router } = require('express');
 const attendanceController = require('../controllers/attendance.controller');
 const validate = require('../../../common/middleware/validate.middleware');
 const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
+const { requireCompany } = require('../../../common/middleware/company.middleware');
 const {
   calculateSchema,
   listSchema,
@@ -17,7 +18,7 @@ const canWrite = authorize('ADMIN', 'HR');
 
 router.get('/status', attendanceController.getStatus);
 
-router.use(authenticate);
+router.use(authenticate, requireCompany);
 
 router.get('/me', validate(myListSchema), attendanceController.listOwn);
 router.get('/me/summary', validate(mySummarySchema), attendanceController.summaryOwn);

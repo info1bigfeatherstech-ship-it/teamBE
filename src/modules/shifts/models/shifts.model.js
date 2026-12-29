@@ -3,6 +3,7 @@ const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { ConflictError } = require('../../../common/errors/AppError');
 const { toDateOnly, formatDateOnly, addDays } = require('../utils/shift-time');
 const attendanceModel = require('../../attendance/models/attendance.model');
+const { scopedWhere, withCompanyId, requireCompanyId } = require('../../../common/tenant/context');
 
 const assignmentInclude = {
   shift: true,
@@ -39,7 +40,7 @@ class ShiftsModel {
 
   async create(data) {
     try {
-      return await this.db.shift.create({ data });
+      return await this.db.shift.create({ data: withCompanyId(data) });
     } catch (error) {
       throw mapWriteError(error, 'Failed to create shift');
     }
@@ -47,7 +48,7 @@ class ShiftsModel {
 
   async findById(id) {
     try {
-      return await this.db.shift.findUnique({ where: { id } });
+      return await this.db.shift.findFirst({ where: scopedWhere({ id }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch shift');
     }
@@ -55,7 +56,7 @@ class ShiftsModel {
 
   async findByCode(code) {
     try {
-      return await this.db.shift.findUnique({ where: { code } });
+      return await this.db.shift.findFirst({ where: scopedWhere({ code }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch shift by code');
     }
@@ -64,7 +65,7 @@ class ShiftsModel {
   async findByName(name) {
     try {
       return await this.db.shift.findFirst({
-        where: { name: { equals: name, mode: 'insensitive' } },
+        where: scopedWhere({ name: { equals: escapeLikePattern(name), mode: 'insensitive' } }),
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch shift by name');
@@ -73,9 +74,10 @@ class ShiftsModel {
 
   async findMany({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.shift.findMany({ where, skip, take, orderBy }),
-        this.db.shift.count({ where }),
+        this.db.shift.findMany({ where: scoped, skip, take, orderBy }),
+        this.db.shift.count({ where: scoped }),
       ]);
       return { items, total };
     } catch (error) {
@@ -90,7 +92,10 @@ class ShiftsModel {
   async updateLocked(id, today, buildChanges) {
     try {
       return await this.db.$transaction(async (tx) => {
-        const [row] = await tx.$queryRaw`SELECT id FROM shifts WHERE id = ${id}::uuid FOR UPDATE`;
+        const companyId = requireCompanyId();
+        const [row] = await tx.$queryRaw`
+          SELECT id FROM shifts WHERE id = ${id}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
+        `;
         if (!row) {
           return { status: 'missing' };
         }
@@ -127,7 +132,8 @@ class ShiftsModel {
     try {
       return await this.db.$transaction(async (tx) => {
         const [row] = await tx.$queryRaw`
-          SELECT id, is_active AS "isActive" FROM shifts WHERE id = ${id}::uuid FOR UPDATE
+          SELECT id, is_active AS "isActive" FROM shifts
+          WHERE id = ${id}::uuid AND company_id = ${requireCompanyId()}::uuid FOR UPDATE
         `;
 
         if (!row) {
@@ -159,15 +165,16 @@ class ShiftsModel {
 
   async findAssignments({ where, skip, take }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
         this.db.employeeShiftAssignment.findMany({
-          where,
+          where: scoped,
           skip,
           take,
           orderBy: [{ effectiveFrom: 'desc' }, { id: 'asc' }],
           include: assignmentInclude,
         }),
-        this.db.employeeShiftAssignment.count({ where }),
+        this.db.employeeShiftAssignment.count({ where: scoped }),
       ]);
       return { items, total };
     } catch (error) {
@@ -177,8 +184,8 @@ class ShiftsModel {
 
   async findEmployeeById(id) {
     try {
-      return await this.db.employee.findUnique({
-        where: { id },
+      return await this.db.employee.findFirst({
+        where: scopedWhere({ id }),
         select: { id: true, isActive: true, dateOfJoining: true },
       });
     } catch (error) {
@@ -209,9 +216,10 @@ class ShiftsModel {
   async assign({ employeeId, shiftId, effectiveFrom }) {
     try {
       return await this.db.$transaction(async (tx) => {
+        const companyId = requireCompanyId();
         const [employee] = await tx.$queryRaw`
-          SELECT id, is_active AS "isActive", date_of_joining AS "dateOfJoining"
-          FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
+          SELECT id, company_id AS "companyId", is_active AS "isActive", date_of_joining AS "dateOfJoining"
+          FROM employees WHERE id = ${employeeId}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
         `;
 
         if (!employee) {
@@ -222,7 +230,8 @@ class ShiftsModel {
         }
 
         const [shift] = await tx.$queryRaw`
-          SELECT id, is_active AS "isActive" FROM shifts WHERE id = ${shiftId}::uuid FOR UPDATE
+          SELECT id, is_active AS "isActive" FROM shifts
+          WHERE id = ${shiftId}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
         `;
 
         if (!shift) {
@@ -275,6 +284,7 @@ class ShiftsModel {
 
         const assignment = await tx.employeeShiftAssignment.create({
           data: {
+            companyId,
             employeeId,
             shiftId,
             effectiveFrom: toDateOnly(effectiveFrom),

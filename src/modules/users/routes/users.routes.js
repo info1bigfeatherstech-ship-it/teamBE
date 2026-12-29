@@ -2,6 +2,7 @@ const { Router } = require('express');
 const usersController = require('../controllers/users.controller');
 const validate = require('../../../common/middleware/validate.middleware');
 const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
+const { requireCompany } = require('../../../common/middleware/company.middleware');
 const {
   createUserSchema,
   updateUserSchema,
@@ -12,7 +13,7 @@ const {
 
 const router = Router();
 
-router.use(authenticate, authorize('ADMIN'));
+router.use(authenticate, requireCompany, authorize('ADMIN'));
 
 router.post('/', validate(createUserSchema), usersController.create);
 router.get('/', validate(listUsersSchema), usersController.list);

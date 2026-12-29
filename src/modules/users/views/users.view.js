@@ -21,6 +21,14 @@ function one(user) {
           code: user.role.code,
         }
       : null,
+    company: user.company
+      ? {
+          id: user.company.id,
+          name: user.company.name,
+          code: user.company.code,
+          timezone: user.company.timezone,
+        }
+      : null,
     // Auth responses do not load the employee relation.
     ...(user.employee !== undefined ? { employee: user.employee } : {}),
   };

@@ -8,6 +8,9 @@ const { getRefreshSetCookie, getRefreshCookie } = require('../helpers/auth');
 const app = createApp();
 const adminEmail = process.env.ADMIN_EMAIL || 'admin@teamcentro.local';
 const adminPassword = process.env.ADMIN_PASSWORD || 'Admin@12345';
+const companyCode = process.env.COMPANY_CODE || 'TEAMCENTRO';
+const platformEmail = process.env.PLATFORM_ADMIN_EMAIL || 'platform@teamcentro.local';
+const platformPassword = process.env.PLATFORM_ADMIN_PASSWORD || 'Platform@12345';
 
 describe('Auth API', () => {
   before(async () => {
@@ -30,6 +33,7 @@ describe('Auth API', () => {
 
   it('rejects wrong password', async () => {
     const response = await request(app).post('/api/v1/auth/login').send({
+      companyCode,
       email: adminEmail,
       password: 'WrongPass1',
     });
@@ -40,6 +44,7 @@ describe('Auth API', () => {
 
   it('logs in admin with access token in body and refresh token only in cookie', async () => {
     const response = await request(app).post('/api/v1/auth/login').send({
+      companyCode,
       email: adminEmail,
       password: adminPassword,
     });
@@ -50,11 +55,33 @@ describe('Auth API', () => {
     assert.match(getRefreshSetCookie(response), /HttpOnly/i);
     assert.equal(response.body.data.user.email, adminEmail);
     assert.equal(response.body.data.user.role.code, 'ADMIN');
+    assert.equal(response.body.data.user.company.code, companyCode);
     assert.equal(response.body.data.user.passwordHash, undefined);
+  });
+
+  it('rejects a company login that omits the company code', async () => {
+    const response = await request(app).post('/api/v1/auth/login').send({
+      email: adminEmail,
+      password: adminPassword,
+    });
+
+    assert.equal(response.status, 401);
+  });
+
+  it('logs in the platform admin without a company code', async () => {
+    const response = await request(app).post('/api/v1/auth/login').send({
+      email: platformEmail,
+      password: platformPassword,
+    });
+
+    assert.equal(response.status, 200);
+    assert.equal(response.body.data.user.role.code, 'PLATFORM_ADMIN');
+    assert.equal(response.body.data.user.company, null);
   });
 
   it('returns current user for valid access token', async () => {
     const login = await request(app).post('/api/v1/auth/login').send({
+      companyCode,
       email: adminEmail,
       password: adminPassword,
     });
@@ -69,6 +96,7 @@ describe('Auth API', () => {
 
   it('rotates the refresh token and refuses the old one', async () => {
     const login = await request(app).post('/api/v1/auth/login').send({
+      companyCode,
       email: adminEmail,
       password: adminPassword,
     });
@@ -90,6 +118,7 @@ describe('Auth API', () => {
 
   it('ignores a refresh token sent in the body', async () => {
     const login = await request(app).post('/api/v1/auth/login').send({
+      companyCode,
       email: adminEmail,
       password: adminPassword,
     });
@@ -103,6 +132,7 @@ describe('Auth API', () => {
 
   it('revokes the refresh token on logout', async () => {
     const login = await request(app).post('/api/v1/auth/login').send({
+      companyCode,
       email: adminEmail,
       password: adminPassword,
     });

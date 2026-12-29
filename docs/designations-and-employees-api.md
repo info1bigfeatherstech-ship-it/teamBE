@@ -1,6 +1,6 @@
 # Team Centro API for Frontend
 
-Frontend handoff for Designations, Employees, Shifts, Punches, Attendance, Corrections, Leaves, and Months.
+Frontend handoff for Companies, Designations, Employees, Shifts, Punches, Attendance, Corrections, Leaves, and Months.
 
 Base URL: `http://localhost:4001/api/v1`
 
@@ -23,6 +23,7 @@ CORS currently allows `http://localhost:5173`. Another frontend origin must be a
 
 | Record | Meaning | Example |
 |---|---|---|
+| Company | One tenant of the product | `TEAMCENTRO` |
 | Role | What the person can do after login | `ADMIN`, `HR`, `MANAGER`, `EMPLOYEE` |
 | Department | Which part of the company | Sales |
 | Designation | Job title | Sales Manager |
@@ -63,8 +64,14 @@ An employee can exist without a login. Create an employee's login with the emplo
 | Apply, view, and cancel own pending leave with `/leaves/me` | Yes | Yes | Yes | Yes |
 | Read months and close an ended month | Yes | Yes | No | No |
 | Reopen a closed month | Yes | No | No | No |
+| Read own company with `/companies/me` | Yes | Yes | Yes | Yes |
+| Create, list, or update companies | No | No | No | No |
 
-`MANAGER` and `EMPLOYEE` receive `403` on write calls. Missing or expired login receives `401`.
+Company APIs above are for a company login. `PLATFORM_ADMIN` creates and manages companies, and receives `403` on company business APIs such as `/employees`.
+
+`MANAGER` and `EMPLOYEE` receive `403` on write calls. Missing or expired login receives `401`. A record from another company returns `404`. Lists never include another company's rows.
+
+The backend scopes every company request, rejects cross-company foreign keys, and uses PostgreSQL row-level security as a second lock. The frontend still sends only the logged-in company's ids.
 
 ## Common response
 
@@ -123,7 +130,7 @@ If a call returns `403` with `code: "PASSWORD_CHANGE_REQUIRED"`, open the change
 
 ## Screen flow
 
-1. Login with `POST /auth/login`. Keep `accessToken` in memory. The refresh token stays in the cookie.
+1. Company login with `POST /auth/login` and `companyCode`, `email`, and `password`. Platform admin omits `companyCode`. Keep `accessToken` in memory. The refresh token stays in the cookie. After login, `GET /companies/me` returns the current company.
 2. Designation screen: list, create, edit, deactivate designations.
 3. Employee screen: load active departments and designations for the dropdowns.
 4. If the employee should log in, send `login.password`. `login.roleId` is optional and defaults to `EMPLOYEE`.
@@ -148,6 +155,75 @@ Dropdown calls:
 | User to link, for ADMIN | `GET /users?linked=false&isActive=true&search=<employee-email>` |
 
 `GET /roles` returns every role to ADMIN and only `EMPLOYEE` and `MANAGER` to HR. For HR, `GET /roles/:id` returns `404` for any other role. Only ADMIN can call `/users` and `/roles` write APIs. Creating an employee login does not use `/users`; it uses the employee API.
+
+## Login and company
+
+Company login:
+
+```http
+POST /api/v1/auth/login
+```
+
+```json
+{
+  "companyCode": "TEAMCENTRO",
+  "email": "admin@teamcentro.local",
+  "password": "Admin@12345"
+}
+```
+
+`companyCode` is 2-50 characters, starts with a letter, and uses `A-Z`, `0-9`, and `_`. A company user who omits `companyCode` receives `401`. Wrong company, email, or password also returns `401`. An inactive company returns `403`.
+
+The login response `user.company` has `id`, `name`, `code`, and `timezone`. Platform admin has `user.company: null`.
+
+`GET /companies/me` needs a company login. No query or body.
+
+```json
+{
+  "id": "uuid",
+  "name": "Team Centro",
+  "code": "TEAMCENTRO",
+  "timezone": "Asia/Kolkata",
+  "isActive": true
+}
+```
+
+### Platform admin company APIs
+
+These need a platform-admin login. A company admin receives `403`.
+
+| Method | URL | Who | Query or body |
+|---|---|---|---|
+| GET | `/companies` | PLATFORM_ADMIN | Optional query: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder` |
+| POST | `/companies` | PLATFORM_ADMIN | Body: `name`, `code`, optional `timezone`, and `admin` |
+| GET | `/companies/:id` | PLATFORM_ADMIN | Path company UUID. No body |
+| PATCH | `/companies/:id` | PLATFORM_ADMIN | Body: any of `name`, `timezone`, `isActive` |
+
+`POST /companies`
+
+```json
+{
+  "name": "Acme Pvt Ltd",
+  "code": "ACME",
+  "timezone": "Asia/Kolkata",
+  "admin": {
+    "email": "admin@acme.local",
+    "firstName": "Acme",
+    "lastName": "Admin",
+    "password": "CompanyAdmin@123"
+  }
+}
+```
+
+Success `201` returns `company` and `admin`. The first admin has `mustChangePassword: true`. Creating a company also creates default leave types `CL`, `SL`, `EL`, and `LWP`. Duplicate `code` returns `409`. Invalid timezone returns `422`.
+
+`PATCH /companies/:id`
+
+```json
+{ "isActive": false }
+```
+
+After deactivate, that company's logins return `403`. Company `code` cannot be changed.
 
 ## Designations
 
@@ -1476,6 +1552,7 @@ Only `ADMIN` can reopen. `HR` receives `403`. After reopen the month is writable
 | Change a linked user's name or email with `PATCH /users/:id` | `409` |
 | Inactive department or designation | `409` |
 | Unknown department, designation, manager, or employee | `404` |
+| Department, designation, employee, shift, or leave type id from another company | `404` |
 | Invalid UUID in the URL | `422` |
 | Deactivate designation or department that still has active employees | `409` |
 | Employee reports to themselves, or the chain loops | `409` |
@@ -1505,21 +1582,30 @@ Only `ADMIN` can reopen. `HR` receives `403`. After reopen the month is writable
 | Reopen as `HR` | `403` |
 | Invalid month such as `2026-13` | `422` |
 | Reopen without a reason, or a reason shorter than 5 characters | `422` |
+| Company login without `companyCode` | `401` |
+| Inactive company login | `403` |
+| Platform admin calls `/employees` or another company API | `403` |
+| Company admin calls `GET /companies` | `403` |
+| Read another company's department, employee, or other record | `404` |
+| Duplicate company code | `409` |
+| Invalid company timezone | `422` |
 
 ## Suggested screens
 
-1. Designations table with search, active filter, create, edit, and deactivate.
-2. Employee form with department, designation, and reporting-manager dropdowns loaded from the active lists.
-3. Optional login section on the employee form: role and temporary password.
-4. Employee table with search and filters for department, designation, and active status.
-5. Employee detail with a button to create a login when `user` is `null`.
-6. Shifts table with create, edit, and deactivate.
-7. Shift section on the employee detail: current shift, assign or change shift, and history.
-8. Punches table with employee and date filters, plus a test-punch form for ADMIN and HR.
-9. Attendance table with date, department, employee, and status filters, and a calculate button.
-10. Monthly attendance summary.
-11. Correction actions on a punch or attendance day: add missing punch, ignore, restore. Show the reason and before/after status.
-12. My attendance page for employees, with their correction history.
-13. Leave type and yearly balance screens for ADMIN and HR.
-14. Leave request list with approve, reject, and cancel. Employee apply-leave form and own request list.
-15. Month close screen for ADMIN and HR: year list, blocker counts, close, and ADMIN reopen with a reason.
+1. Company login form with `companyCode`, email, and password. Platform admin login without `companyCode`.
+2. Designations table with search, active filter, create, edit, and deactivate.
+3. Employee form with department, designation, and reporting-manager dropdowns loaded from the active lists.
+4. Optional login section on the employee form: role and temporary password.
+5. Employee table with search and filters for department, designation, and active status.
+6. Employee detail with a button to create a login when `user` is `null`.
+7. Shifts table with create, edit, and deactivate.
+8. Shift section on the employee detail: current shift, assign or change shift, and history.
+9. Punches table with employee and date filters, plus a test-punch form for ADMIN and HR.
+10. Attendance table with date, department, employee, and status filters, and a calculate button.
+11. Monthly attendance summary.
+12. Correction actions on a punch or attendance day: add missing punch, ignore, restore. Show the reason and before/after status.
+13. My attendance page for employees, with their correction history.
+14. Leave type and yearly balance screens for ADMIN and HR.
+15. Leave request list with approve, reject, and cancel. Employee apply-leave form and own request list.
+16. Month close screen for ADMIN and HR: year list, blocker counts, close, and ADMIN reopen with a reason.
+17. Platform admin company list and create-company form.

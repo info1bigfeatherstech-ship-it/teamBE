@@ -1,6 +1,7 @@
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { ConflictError } = require('../../../common/errors/AppError');
+const { scopedWhere, withCompanyId, requireCompanyId } = require('../../../common/tenant/context');
 
 /** Case-insensitive equality runs as ILIKE, where % and _ would match other names. */
 function escapeLikePattern(value) {
@@ -23,7 +24,7 @@ class DepartmentsModel {
 
   async create(data) {
     try {
-      return await this.db.department.create({ data });
+      return await this.db.department.create({ data: withCompanyId(data) });
     } catch (error) {
       throw mapWriteError(error, 'Failed to create department');
     }
@@ -31,7 +32,7 @@ class DepartmentsModel {
 
   async findById(id) {
     try {
-      return await this.db.department.findUnique({ where: { id } });
+      return await this.db.department.findFirst({ where: scopedWhere({ id }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch department');
     }
@@ -39,7 +40,7 @@ class DepartmentsModel {
 
   async findByCode(code) {
     try {
-      return await this.db.department.findUnique({ where: { code } });
+      return await this.db.department.findFirst({ where: scopedWhere({ code }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch department by code');
     }
@@ -48,7 +49,7 @@ class DepartmentsModel {
   async findByName(name) {
     try {
       return await this.db.department.findFirst({
-        where: { name: { equals: escapeLikePattern(name), mode: 'insensitive' } },
+        where: scopedWhere({ name: { equals: escapeLikePattern(name), mode: 'insensitive' } }),
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch department by name');
@@ -57,9 +58,10 @@ class DepartmentsModel {
 
   async findMany({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.department.findMany({ where, skip, take, orderBy }),
-        this.db.department.count({ where }),
+        this.db.department.findMany({ where: scoped, skip, take, orderBy }),
+        this.db.department.count({ where: scoped }),
       ]);
 
       return { items, total };
@@ -70,6 +72,10 @@ class DepartmentsModel {
 
   async updateById(id, data) {
     try {
+      const existing = await this.findById(id);
+      if (!existing) {
+        return null;
+      }
       return await this.db.department.update({ where: { id }, data });
     } catch (error) {
       throw mapWriteError(error, 'Failed to update department');
@@ -83,8 +89,11 @@ class DepartmentsModel {
   async deactivateIfUnused(id) {
     try {
       return await this.db.$transaction(async (tx) => {
+        const companyId = requireCompanyId();
         const [row] = await tx.$queryRaw`
-          SELECT id, is_active AS "isActive" FROM departments WHERE id = ${id}::uuid FOR UPDATE
+          SELECT id, is_active AS "isActive" FROM departments
+          WHERE id = ${id}::uuid AND company_id = ${companyId}::uuid
+          FOR UPDATE
         `;
 
         if (!row) {

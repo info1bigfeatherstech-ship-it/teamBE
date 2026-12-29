@@ -33,6 +33,10 @@ class UsersService {
       throw new ForbiddenError('Cannot assign an inactive role');
     }
 
+    if (role.code === SYSTEM_ROLE_CODES.PLATFORM_ADMIN) {
+      throw new ForbiddenError('PLATFORM_ADMIN cannot be assigned inside a company');
+    }
+
     return role;
   }
 

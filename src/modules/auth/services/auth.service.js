@@ -24,6 +24,7 @@ const {
 } = require('../../../common/errors/AppError');
 const { ERROR_CODES } = require('../../../common/errors/error-codes');
 const { HTTP_STATUS } = require('../../../common/constants/http.constants');
+const { runWithRlsBypass } = require('../../../common/tenant/context');
 
 const MAX_USER_AGENT_LENGTH = 255;
 
@@ -92,8 +93,26 @@ class AuthService {
     }
   }
 
-  async login({ email, password }, meta = {}) {
-    const user = await authModel.findUserByEmail(email);
+  async login({ companyCode, email, password }, meta = {}) {
+    return runWithRlsBypass(() => this.loginInBypass({ companyCode, email, password }, meta));
+  }
+
+  async loginInBypass({ companyCode, email, password }, meta = {}) {
+    let user = null;
+
+    if (companyCode) {
+      const company = await authModel.findCompanyByCode(companyCode);
+      if (!company) {
+        await simulatePasswordCheck(password);
+        throw new UnauthorizedError('Invalid email or password');
+      }
+      if (!company.isActive) {
+        throw new ForbiddenError('Company is inactive');
+      }
+      user = await authModel.findCompanyUser(company.id, email);
+    } else {
+      user = await authModel.findPlatformUser(email);
+    }
 
     if (!user) {
       await simulatePasswordCheck(password);
@@ -150,6 +169,10 @@ class AuthService {
   }
 
   async refresh(currentToken, meta = {}) {
+    return runWithRlsBypass(() => this.refreshInBypass(currentToken, meta));
+  }
+
+  async refreshInBypass(currentToken, meta = {}) {
     if (!currentToken) {
       throw new UnauthorizedError('Refresh token is required');
     }
@@ -182,6 +205,10 @@ class AuthService {
 
     if (!user.role?.isActive) {
       throw new ForbiddenError('Assigned role is inactive');
+    }
+
+    if (user.companyId && !user.company?.isActive) {
+      throw new ForbiddenError('Company is inactive');
     }
 
     const { refreshToken, record } = this.buildRefreshToken(meta, session.expiresAt);
@@ -233,6 +260,10 @@ class AuthService {
 
   /** Accepts either token so a client that lost one of them can still log out. */
   async logout({ refreshToken, accessToken }) {
+    return runWithRlsBypass(() => this.logoutInBypass({ refreshToken, accessToken }));
+  }
+
+  async logoutInBypass({ refreshToken, accessToken }) {
     const sessionIds = new Set();
 
     if (refreshToken) {
@@ -260,6 +291,10 @@ class AuthService {
 
     if (!user || !user.isActive) {
       throw new UnauthorizedError('Invalid or inactive account');
+    }
+
+    if (user.companyId && !user.company?.isActive) {
+      throw new ForbiddenError('Company is inactive');
     }
 
     return user;

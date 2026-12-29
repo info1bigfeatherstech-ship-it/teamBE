@@ -3,6 +3,12 @@ const { PASSWORD_REGEX } = require('../../users/constants/users.constants');
 
 const loginSchema = z.object({
   body: z.object({
+    companyCode: z
+      .string()
+      .trim()
+      .toUpperCase()
+      .regex(/^[A-Z][A-Z0-9_]{1,49}$/, 'Company code must be 2-50 letters, numbers, or underscore')
+      .optional(),
     email: z.string().trim().email('Valid email is required').toLowerCase(),
     password: z.string().min(1, 'Password is required').max(72),
   }),

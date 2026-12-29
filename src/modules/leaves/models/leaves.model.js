@@ -5,6 +5,7 @@ const { toDateOnly, formatDateOnly, todayInCompany } = require('../../shifts/uti
 const { countLeaveDays, halfDaysConflict } = require('../utils/leave-days');
 const attendanceModel = require('../../attendance/models/attendance.model');
 const { assertMonthsOpen } = require('../../months/utils/month-lock');
+const { scopedWhere, withCompanyId, requireCompanyId } = require('../../../common/tenant/context');
 
 const employeeSelect = {
   id: true,
@@ -40,17 +41,18 @@ class LeavesModel {
   }
 
   async lockEmployee(tx, employeeId) {
+    const companyId = requireCompanyId();
     const [row] = await tx.$queryRaw`
-      SELECT id, is_active AS "isActive", date_of_joining AS "dateOfJoining",
+      SELECT id, company_id AS "companyId", is_active AS "isActive", date_of_joining AS "dateOfJoining",
              reporting_manager_id AS "reportingManagerId", user_id AS "userId"
-      FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
+      FROM employees WHERE id = ${employeeId}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
     `;
     return row || null;
   }
 
   async findTypeById(id) {
     try {
-      return await this.db.leaveType.findUnique({ where: { id } });
+      return await this.db.leaveType.findFirst({ where: scopedWhere({ id }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch leave type');
     }
@@ -58,7 +60,7 @@ class LeavesModel {
 
   async findTypeByCode(code) {
     try {
-      return await this.db.leaveType.findUnique({ where: { code } });
+      return await this.db.leaveType.findFirst({ where: scopedWhere({ code }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch leave type by code');
     }
@@ -67,7 +69,7 @@ class LeavesModel {
   async findTypeByName(name) {
     try {
       return await this.db.leaveType.findFirst({
-        where: { name: { equals: name, mode: 'insensitive' } },
+        where: scopedWhere({ name: { equals: name, mode: 'insensitive' } }),
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch leave type by name');
@@ -76,7 +78,7 @@ class LeavesModel {
 
   async createType(data) {
     try {
-      return await this.db.leaveType.create({ data });
+      return await this.db.leaveType.create({ data: withCompanyId(data) });
     } catch (error) {
       if (error?.code === 'P2002') {
         throw new ConflictError('Leave type name or code already exists');
@@ -87,6 +89,10 @@ class LeavesModel {
 
   async updateType(id, data) {
     try {
+      const existing = await this.findTypeById(id);
+      if (!existing) {
+        return null;
+      }
       return await this.db.leaveType.update({ where: { id }, data });
     } catch (error) {
       if (error?.code === 'P2002') {
@@ -98,9 +104,10 @@ class LeavesModel {
 
   async findTypes({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.leaveType.findMany({ where, skip, take, orderBy }),
-        this.db.leaveType.count({ where }),
+        this.db.leaveType.findMany({ where: scoped, skip, take, orderBy }),
+        this.db.leaveType.count({ where: scoped }),
       ]);
       return { items, total };
     } catch (error) {
@@ -110,7 +117,7 @@ class LeavesModel {
 
   async findEmployee(where) {
     try {
-      return await this.db.employee.findUnique({ where, select: employeeSelect });
+      return await this.db.employee.findFirst({ where: scopedWhere(where), select: employeeSelect });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee');
     }
@@ -119,7 +126,7 @@ class LeavesModel {
   async findBalances(employeeId, year) {
     try {
       return await this.db.leaveBalance.findMany({
-        where: { employeeId, year },
+        where: scopedWhere({ employeeId, year }),
         include: { leaveType: { select: { id: true, name: true, code: true, isPaid: true, isActive: true } } },
         orderBy: { leaveType: { code: 'asc' } },
       });
@@ -131,8 +138,8 @@ class LeavesModel {
   async countTypeUsage(leaveTypeId) {
     try {
       const [requests, balances] = await this.db.$transaction([
-        this.db.leaveRequest.count({ where: { leaveTypeId } }),
-        this.db.leaveBalance.count({ where: { leaveTypeId } }),
+        this.db.leaveRequest.count({ where: scopedWhere({ leaveTypeId }) }),
+        this.db.leaveBalance.count({ where: scopedWhere({ leaveTypeId }) }),
       ]);
       return { requests, balances };
     } catch (error) {
@@ -142,7 +149,7 @@ class LeavesModel {
 
   async countPendingRequests(leaveTypeId) {
     try {
-      return await this.db.leaveRequest.count({ where: { leaveTypeId, status: 'PENDING' } });
+      return await this.db.leaveRequest.count({ where: scopedWhere({ leaveTypeId, status: 'PENDING' }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to check pending leave requests');
     }
@@ -167,7 +174,7 @@ class LeavesModel {
         }
         const balance = await tx.leaveBalance.upsert({
           where: { employeeId_leaveTypeId_year: { employeeId, leaveTypeId, year } },
-          create: { employeeId, leaveTypeId, year, allocated },
+          create: { companyId: requireCompanyId(), employeeId, leaveTypeId, year, allocated },
           update: { allocated },
           include: { leaveType: { select: { id: true, name: true, code: true, isPaid: true, isActive: true } } },
         });
@@ -182,7 +189,7 @@ class LeavesModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
-          await assertMonthsOpen(tx, fromDate, toDate);
+          await assertMonthsOpen(tx, requireCompanyId(), fromDate, toDate);
           const locked = await this.lockEmployee(tx, employee.id);
           if (!locked) {
             return { status: 'employee_missing' };
@@ -257,6 +264,7 @@ class LeavesModel {
 
           const request = await tx.leaveRequest.create({
             data: {
+              companyId: requireCompanyId(),
               employeeId: employee.id,
               leaveTypeId: leaveType.id,
               fromDate: toDateOnly(fromDate),
@@ -281,14 +289,14 @@ class LeavesModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
-          const current = await tx.leaveRequest.findUnique({
-            where: { id },
+          const current = await tx.leaveRequest.findFirst({
+            where: { id, companyId: requireCompanyId() },
             include: { leaveType: true, employee: { select: employeeSelect } },
           });
           if (!current) {
             return { status: 'missing' };
           }
-          await assertMonthsOpen(tx, formatDateOnly(current.fromDate), formatDateOnly(current.toDate));
+          await assertMonthsOpen(tx, requireCompanyId(), formatDateOnly(current.fromDate), formatDateOnly(current.toDate));
           await this.lockEmployee(tx, current.employeeId);
           const [locked] = await tx.$queryRaw`
             SELECT id, status FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE
@@ -345,14 +353,14 @@ class LeavesModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
-          const current = await tx.leaveRequest.findUnique({
-            where: { id },
+          const current = await tx.leaveRequest.findFirst({
+            where: { id, companyId: requireCompanyId() },
             include: { leaveType: true },
           });
           if (!current) {
             return { status: 'missing' };
           }
-          await assertMonthsOpen(tx, formatDateOnly(current.fromDate), formatDateOnly(current.toDate));
+          await assertMonthsOpen(tx, requireCompanyId(), formatDateOnly(current.fromDate), formatDateOnly(current.toDate));
           await this.lockEmployee(tx, current.employeeId);
           const [locked] = await tx.$queryRaw`
             SELECT id, status FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE
@@ -413,16 +421,16 @@ class LeavesModel {
     if (from > today) {
       return;
     }
-    const employee = await tx.employee.findUnique({
-      where: { id: request.employeeId },
-      select: { id: true, isActive: true, dateOfJoining: true },
+    const employee = await tx.employee.findFirst({
+      where: { id: request.employeeId, companyId: request.companyId || requireCompanyId() },
+      select: { id: true, companyId: true, isActive: true, dateOfJoining: true },
     });
     await attendanceModel.recalculateInTransaction(tx, employee, from, to < today ? to : today);
   }
 
   async findRequestById(id) {
     try {
-      return await this.db.leaveRequest.findUnique({ where: { id }, include: requestInclude });
+      return await this.db.leaveRequest.findFirst({ where: scopedWhere({ id }), include: requestInclude });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch leave request');
     }
@@ -430,9 +438,10 @@ class LeavesModel {
 
   async findRequests({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.leaveRequest.findMany({ where, skip, take, orderBy, include: requestInclude }),
-        this.db.leaveRequest.count({ where }),
+        this.db.leaveRequest.findMany({ where: scoped, skip, take, orderBy, include: requestInclude }),
+        this.db.leaveRequest.count({ where: scoped }),
       ]);
       return { items, total };
     } catch (error) {

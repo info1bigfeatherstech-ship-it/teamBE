@@ -1,5 +1,6 @@
 const { getRequiredPrisma } = require('../../config/database');
 const logger = require('../../config/logger');
+const { runWithRlsBypass } = require('../../common/tenant/context');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Ended sessions are kept this long so recent logins can still be investigated.
@@ -7,11 +8,13 @@ const RETENTION_DAYS = 30;
 
 async function purgeEndedSessions(now = new Date()) {
   const cutoff = new Date(now.getTime() - RETENTION_DAYS * DAY_MS);
-  const { count } = await getRequiredPrisma().userSession.deleteMany({
-    where: {
-      OR: [{ expiresAt: { lt: cutoff } }, { revokedAt: { lt: cutoff } }],
-    },
-  });
+  const { count } = await runWithRlsBypass(() =>
+    getRequiredPrisma().userSession.deleteMany({
+      where: {
+        OR: [{ expiresAt: { lt: cutoff } }, { revokedAt: { lt: cutoff } }],
+      },
+    })
+  );
   return count;
 }
 

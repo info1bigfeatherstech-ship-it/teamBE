@@ -3,6 +3,7 @@ const { verifyAccessToken } = require('./token');
 const { AppError, UnauthorizedError, ForbiddenError } = require('../errors/AppError');
 const { ERROR_CODES } = require('../errors/error-codes');
 const { HTTP_STATUS } = require('../constants/http.constants');
+const { runWithRlsBypass } = require('../tenant/context');
 
 const SESSION_END_REASONS = {
   LOGOUT: 'LOGOUT',
@@ -38,10 +39,12 @@ async function resolveAccessToken(token, { allowPendingPasswordChange = false } 
   }
 
   const payload = verifyAccessToken(token);
-  const session = await getRequiredPrisma().userSession.findUnique({
-    where: { id: payload.sid },
-    include: { user: { include: { role: true } } },
-  });
+  const session = await runWithRlsBypass(async () =>
+    getRequiredPrisma().userSession.findUnique({
+      where: { id: payload.sid },
+      include: { user: { include: { role: true, company: true } } },
+    })
+  );
 
   if (!isSessionActive(session) || session.userId !== payload.sub) {
     throw new UnauthorizedError('Session has ended. Please login again.');
@@ -55,6 +58,18 @@ async function resolveAccessToken(token, { allowPendingPasswordChange = false } 
 
   if (!user.role?.isActive) {
     throw new ForbiddenError('Assigned role is inactive');
+  }
+
+  if (user.companyId && !user.company?.isActive) {
+    throw new ForbiddenError('Company is inactive');
+  }
+
+  if (user.role.code !== 'PLATFORM_ADMIN' && !user.companyId) {
+    throw new ForbiddenError('This login is not linked to a company');
+  }
+
+  if (user.role.code === 'PLATFORM_ADMIN' && user.companyId) {
+    throw new ForbiddenError('Platform admin login cannot belong to a company');
   }
 
   if (user.mustChangePassword && !allowPendingPasswordChange) {
@@ -74,6 +89,9 @@ async function resolveAccessToken(token, { allowPendingPasswordChange = false } 
     roleId: user.roleId,
     roleCode: user.role.code,
     sessionId: session.id,
+    companyId: user.companyId || null,
+    companyCode: user.company?.code || null,
+    companyTimezone: user.company?.timezone || null,
   };
 }
 

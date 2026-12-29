@@ -1,6 +1,7 @@
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { ConflictError } = require('../../../common/errors/AppError');
+const { scopedWhere, withCompanyId, requireCompanyId } = require('../../../common/tenant/context');
 
 /** Case-insensitive equality runs as ILIKE, where % and _ would match other names. */
 function escapeLikePattern(value) {
@@ -23,7 +24,7 @@ class DesignationsModel {
 
   async create(data) {
     try {
-      return await this.db.designation.create({ data });
+      return await this.db.designation.create({ data: withCompanyId(data) });
     } catch (error) {
       throw mapWriteError(error, 'Failed to create designation');
     }
@@ -31,7 +32,7 @@ class DesignationsModel {
 
   async findById(id) {
     try {
-      return await this.db.designation.findUnique({ where: { id } });
+      return await this.db.designation.findFirst({ where: scopedWhere({ id }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch designation');
     }
@@ -39,7 +40,7 @@ class DesignationsModel {
 
   async findByCode(code) {
     try {
-      return await this.db.designation.findUnique({ where: { code } });
+      return await this.db.designation.findFirst({ where: scopedWhere({ code }) });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch designation by code');
     }
@@ -48,7 +49,7 @@ class DesignationsModel {
   async findByName(name) {
     try {
       return await this.db.designation.findFirst({
-        where: { name: { equals: escapeLikePattern(name), mode: 'insensitive' } },
+        where: scopedWhere({ name: { equals: escapeLikePattern(name), mode: 'insensitive' } }),
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch designation by name');
@@ -57,9 +58,10 @@ class DesignationsModel {
 
   async findMany({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.designation.findMany({ where, skip, take, orderBy }),
-        this.db.designation.count({ where }),
+        this.db.designation.findMany({ where: scoped, skip, take, orderBy }),
+        this.db.designation.count({ where: scoped }),
       ]);
 
       return { items, total };
@@ -70,6 +72,10 @@ class DesignationsModel {
 
   async updateById(id, data) {
     try {
+      const existing = await this.findById(id);
+      if (!existing) {
+        return null;
+      }
       return await this.db.designation.update({ where: { id }, data });
     } catch (error) {
       throw mapWriteError(error, 'Failed to update designation');
@@ -83,8 +89,11 @@ class DesignationsModel {
   async deactivateIfUnused(id) {
     try {
       return await this.db.$transaction(async (tx) => {
+        const companyId = requireCompanyId();
         const [row] = await tx.$queryRaw`
-          SELECT id, is_active AS "isActive" FROM designations WHERE id = ${id}::uuid FOR UPDATE
+          SELECT id, is_active AS "isActive" FROM designations
+          WHERE id = ${id}::uuid AND company_id = ${companyId}::uuid
+          FOR UPDATE
         `;
 
         if (!row) {

@@ -7,6 +7,33 @@ datasource db {
   provider = "postgresql"
 }
 
+/// One tenant of the SaaS product. Every business record belongs to exactly one company.
+model Company {
+  id          String   @id @default(uuid()) @db.Uuid
+  name        String   @db.VarChar(120)
+  code        String   @unique @db.VarChar(50)
+  timezone    String   @default("Asia/Kolkata") @db.VarChar(64)
+  isActive    Boolean  @default(true) @map("is_active")
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @updatedAt @map("updated_at")
+  users       User[]
+  departments Department[]
+  designations Designation[]
+  employees   Employee[]
+  shifts      Shift[]
+  shiftAssignments EmployeeShiftAssignment[]
+  punches     Punch[]
+  punchCorrections PunchCorrection[]
+  attendanceDays AttendanceDay[]
+  leaveTypes  LeaveType[]
+  leaveBalances LeaveBalance[]
+  leaveRequests LeaveRequest[]
+  attendanceMonths AttendanceMonth[]
+
+  @@index([isActive])
+  @@map("companies")
+}
+
 model Role {
   id          String   @id @default(uuid()) @db.Uuid
   name        String   @db.VarChar(80)
@@ -25,7 +52,10 @@ model Role {
 
 model User {
   id                         String         @id @default(uuid()) @db.Uuid
-  email                      String         @unique @db.VarChar(160)
+  /// Null only for a platform administrator who manages companies.
+  companyId                  String?        @map("company_id") @db.Uuid
+  company                    Company?       @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  email                      String         @db.VarChar(160)
   passwordHash               String         @map("password_hash") @db.VarChar(255)
   firstName                  String         @map("first_name") @db.VarChar(80)
   lastName                   String         @map("last_name") @db.VarChar(80)
@@ -52,6 +82,8 @@ model User {
   closedAttendanceMonths     AttendanceMonth[] @relation("AttendanceMonthClosedBy")
   reopenedAttendanceMonths   AttendanceMonth[] @relation("AttendanceMonthReopenedBy")
 
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([roleId])
   @@index([isActive])
   @@index([lastName, firstName])
@@ -62,14 +94,19 @@ model User {
 /// exists only in the migration because Prisma cannot declare expression indexes.
 model Department {
   id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
   name        String   @db.VarChar(80)
-  code        String   @unique @db.VarChar(50)
+  code        String   @db.VarChar(50)
   description String?  @db.VarChar(255)
   isActive    Boolean  @default(true) @map("is_active")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
   employees   Employee[]
 
+  @@unique([companyId, code])
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([isActive])
   @@map("departments")
 }
@@ -78,14 +115,19 @@ model Department {
 /// exists only in the migration because Prisma cannot declare expression indexes.
 model Designation {
   id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
   name        String   @db.VarChar(80)
-  code        String   @unique @db.VarChar(50)
+  code        String   @db.VarChar(50)
   description String?  @db.VarChar(255)
   isActive    Boolean  @default(true) @map("is_active")
   createdAt   DateTime @default(now()) @map("created_at")
   updatedAt   DateTime @updatedAt @map("updated_at")
   employees   Employee[]
 
+  @@unique([companyId, code])
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([isActive])
   @@map("designations")
 }
@@ -100,10 +142,12 @@ enum EmploymentType {
 /// HR record of a person. The optional linked user is the login account.
 model Employee {
   id                 String         @id @default(uuid()) @db.Uuid
-  employeeCode       String         @unique @map("employee_code") @db.VarChar(30)
+  companyId          String         @map("company_id") @db.Uuid
+  company            Company        @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  employeeCode       String         @map("employee_code") @db.VarChar(30)
   firstName          String         @map("first_name") @db.VarChar(80)
   lastName           String         @map("last_name") @db.VarChar(80)
-  email              String         @unique @db.VarChar(160)
+  email              String         @db.VarChar(160)
   phone              String?        @db.VarChar(20)
   departmentId       String         @map("department_id") @db.Uuid
   department         Department     @relation(fields: [departmentId], references: [id], onDelete: Restrict)
@@ -126,6 +170,10 @@ model Employee {
   leaveBalances      LeaveBalance[]
   leaveRequests      LeaveRequest[]
 
+  @@unique([companyId, employeeCode])
+  @@unique([companyId, email])
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([departmentId])
   @@index([designationId])
   @@index([reportingManagerId])
@@ -139,8 +187,10 @@ model Employee {
 /// Times are India office time, stored as HH:mm. endTime earlier than startTime means the shift crosses midnight.
 model Shift {
   id               String   @id @default(uuid()) @db.Uuid
+  companyId        String   @map("company_id") @db.Uuid
+  company          Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
   name             String   @db.VarChar(80)
-  code             String   @unique @db.VarChar(50)
+  code             String   @db.VarChar(50)
   description      String?  @db.VarChar(255)
   startTime        String   @map("start_time") @db.VarChar(5)
   endTime          String   @map("end_time") @db.VarChar(5)
@@ -156,6 +206,9 @@ model Shift {
   punches          Punch[]
   attendanceDays   AttendanceDay[]
 
+  @@unique([companyId, code])
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([isActive])
   @@map("shifts")
 }
@@ -163,6 +216,8 @@ model Shift {
 /// One open assignment per employee: effectiveTo stays null until the next assignment closes it.
 model EmployeeShiftAssignment {
   id            String    @id @default(uuid()) @db.Uuid
+  companyId     String    @map("company_id") @db.Uuid
+  company       Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
   employeeId    String    @map("employee_id") @db.Uuid
   employee      Employee  @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   shiftId       String    @map("shift_id") @db.Uuid
@@ -171,6 +226,8 @@ model EmployeeShiftAssignment {
   effectiveTo   DateTime? @map("effective_to") @db.Date
   createdAt     DateTime  @default(now()) @map("created_at")
 
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([employeeId, effectiveFrom])
   @@index([shiftId])
   @@map("employee_shift_assignments")
@@ -192,6 +249,8 @@ enum PunchSource {
 /// rawEventId is unique when present, through punches_raw_event_id_key in the migration.
 model Punch {
   id               String      @id @default(uuid()) @db.Uuid
+  companyId        String      @map("company_id") @db.Uuid
+  company          Company     @relation(fields: [companyId], references: [id], onDelete: Restrict)
   employeeId       String      @map("employee_id") @db.Uuid
   employee         Employee    @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   employeeCode     String      @map("employee_code") @db.VarChar(30)
@@ -215,6 +274,8 @@ model Punch {
   corrections      PunchCorrection[]
 
   @@unique([employeeId, punchedAt, source])
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([employeeId, punchedAt])
   @@index([employeeId, shiftDate])
   @@index([officeDate])
@@ -234,6 +295,8 @@ enum PunchCorrectionType {
 /// Audit record of an HR correction. The punch row itself is never rewritten.
 model PunchCorrection {
   id                    String               @id @default(uuid()) @db.Uuid
+  companyId             String               @map("company_id") @db.Uuid
+  company               Company              @relation(fields: [companyId], references: [id], onDelete: Restrict)
   type                  PunchCorrectionType
   employeeId            String               @map("employee_id") @db.Uuid
   employee              Employee             @relation(fields: [employeeId], references: [id], onDelete: Restrict)
@@ -251,6 +314,8 @@ model PunchCorrection {
   createdBy             User                 @relation(fields: [createdByUserId], references: [id], onDelete: Restrict)
   createdAt             DateTime             @default(now()) @map("created_at")
 
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([employeeId, createdAt])
   @@index([punchId, createdAt])
   @@index([shiftDate])
@@ -284,8 +349,10 @@ enum LeaveRequestStatus {
 /// Company leave policy. Paid types consume a yearly balance.
 model LeaveType {
   id           String         @id @default(uuid()) @db.Uuid
+  companyId    String         @map("company_id") @db.Uuid
+  company      Company        @relation(fields: [companyId], references: [id], onDelete: Restrict)
   name         String         @db.VarChar(80)
-  code         String         @unique @db.VarChar(50)
+  code         String         @db.VarChar(50)
   description  String?        @db.VarChar(255)
   isPaid       Boolean        @default(true) @map("is_paid")
   allowHalfDay Boolean        @default(true) @map("allow_half_day")
@@ -295,6 +362,9 @@ model LeaveType {
   balances     LeaveBalance[]
   requests     LeaveRequest[]
 
+  @@unique([companyId, code])
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([isActive])
   @@map("leave_types")
 }
@@ -302,6 +372,8 @@ model LeaveType {
 /// Yearly leave entitlement. available = allocated - used - pending.
 model LeaveBalance {
   id          String    @id @default(uuid()) @db.Uuid
+  companyId   String    @map("company_id") @db.Uuid
+  company     Company   @relation(fields: [companyId], references: [id], onDelete: Restrict)
   employeeId  String    @map("employee_id") @db.Uuid
   employee    Employee  @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   leaveTypeId String    @map("leave_type_id") @db.Uuid
@@ -314,6 +386,8 @@ model LeaveBalance {
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
   @@unique([employeeId, leaveTypeId, year])
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([employeeId, year])
   @@map("leave_balances")
 }
@@ -321,6 +395,8 @@ model LeaveBalance {
 /// One leave application. Pending holds balance; approval consumes it and updates attendance.
 model LeaveRequest {
   id                String             @id @default(uuid()) @db.Uuid
+  companyId         String             @map("company_id") @db.Uuid
+  company           Company            @relation(fields: [companyId], references: [id], onDelete: Restrict)
   employeeId        String             @map("employee_id") @db.Uuid
   employee          Employee           @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   leaveTypeId       String             @map("leave_type_id") @db.Uuid
@@ -344,6 +420,8 @@ model LeaveRequest {
   updatedAt         DateTime           @updatedAt @map("updated_at")
   attendanceDays    AttendanceDay[]
 
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([employeeId, fromDate])
   @@index([status, fromDate])
   @@index([leaveTypeId])
@@ -353,6 +431,8 @@ model LeaveRequest {
 /// Daily result derived from punches and the shift assigned on that date. Recalculation overwrites it.
 model AttendanceDay {
   id                String           @id @default(uuid()) @db.Uuid
+  companyId         String           @map("company_id") @db.Uuid
+  company           Company          @relation(fields: [companyId], references: [id], onDelete: Restrict)
   employeeId        String           @map("employee_id") @db.Uuid
   employee          Employee         @relation(fields: [employeeId], references: [id], onDelete: Restrict)
   /// Shift date in Asia/Kolkata. A night shift belongs to the date it started.
@@ -380,6 +460,8 @@ model AttendanceDay {
   updatedAt         DateTime         @updatedAt @map("updated_at")
 
   @@unique([employeeId, date])
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([date])
   @@index([status, date])
   @@index([isFinalized, shiftEndsAt])
@@ -396,7 +478,9 @@ enum AttendanceMonthStatus {
 /// One company calendar month. CLOSED freezes punches, corrections, leave writes, and attendance recalculation.
 model AttendanceMonth {
   id                 String                 @id @default(uuid()) @db.Uuid
-  month              String                 @unique @db.VarChar(7)
+  companyId          String                 @map("company_id") @db.Uuid
+  company            Company                @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  month              String                 @db.VarChar(7)
   status             AttendanceMonthStatus  @default(OPEN)
   closeNote          String?                @map("close_note") @db.VarChar(500)
   closedAt           DateTime?              @map("closed_at") @db.Timestamptz(3)
@@ -409,6 +493,9 @@ model AttendanceMonth {
   createdAt          DateTime               @default(now()) @map("created_at")
   updatedAt          DateTime               @updatedAt @map("updated_at")
 
+  @@unique([companyId, month])
+  @@unique([companyId, id])
+  @@index([companyId])
   @@index([status])
   @@map("attendance_months")
 }

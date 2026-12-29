@@ -2,6 +2,7 @@ const { Router } = require('express');
 const designationsController = require('../controllers/designations.controller');
 const validate = require('../../../common/middleware/validate.middleware');
 const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
+const { requireCompany } = require('../../../common/middleware/company.middleware');
 const {
   createDesignationSchema,
   updateDesignationSchema,
@@ -13,7 +14,7 @@ const router = Router();
 const canRead = authorize('ADMIN', 'HR', 'MANAGER');
 const canWrite = authorize('ADMIN', 'HR');
 
-router.use(authenticate);
+router.use(authenticate, requireCompany);
 
 router.get('/', canRead, validate(listDesignationsSchema), designationsController.list);
 router.get('/:id', canRead, validate(designationIdSchema), designationsController.getById);

@@ -3,6 +3,42 @@ const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { toDateOnly, formatDateOnly } = require('../../shifts/utils/shift-time');
 const { calculateAttendanceDay, eachDate } = require('../utils/attendance-calculator');
 const { lockMonths, monthsBetween, closedMonthsIn, monthOf } = require('../../months/utils/month-lock');
+const { scopedWhere, getCompanyId } = require('../../../common/tenant/context');
+const { ConflictError } = require('../../../common/errors/AppError');
+
+function employeeCompanyId(employee) {
+  const companyId = employee?.companyId || getCompanyId();
+  if (!companyId) {
+    throw new ConflictError('Company is required to calculate attendance');
+  }
+  return companyId;
+}
+
+async function resolveEmployeeCompanyId(tx, employeeId) {
+  const tenantCompanyId = getCompanyId();
+  if (tenantCompanyId) {
+    return tenantCompanyId;
+  }
+  const employee = await tx.employee.findUnique({
+    where: { id: employeeId },
+    select: { companyId: true },
+  });
+  return employee?.companyId || null;
+}
+
+async function lockEmployeeRow(tx, employeeId) {
+  const companyId = getCompanyId();
+  const [employee] = companyId
+    ? await tx.$queryRaw`
+        SELECT id, company_id AS "companyId", is_active AS "isActive", date_of_joining AS "dateOfJoining"
+        FROM employees WHERE id = ${employeeId}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
+      `
+    : await tx.$queryRaw`
+        SELECT id, company_id AS "companyId", is_active AS "isActive", date_of_joining AS "dateOfJoining"
+        FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
+      `;
+  return employee || null;
+}
 
 const employeeSelect = {
   id: true,
@@ -107,7 +143,8 @@ class AttendanceModel {
       }
     };
 
-    const closed = new Set(await closedMonthsIn(tx, start, to));
+    const companyId = employeeCompanyId(employee);
+    const closed = new Set(await closedMonthsIn(tx, companyId, start, to));
 
     let written = 0;
     for (const date of eachDate(start, to)) {
@@ -143,7 +180,7 @@ class AttendanceModel {
       const day = toDateOnly(date);
       await tx.attendanceDay.upsert({
         where: { employeeId_date: { employeeId: employee.id, date: day } },
-        create: { employeeId: employee.id, date: day, ...result },
+        create: { companyId, employeeId: employee.id, date: day, ...result },
         update: result,
       });
       written += 1;
@@ -155,11 +192,12 @@ class AttendanceModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
-          await lockMonths(tx, monthsBetween(from, to), 'share');
-          const [employee] = await tx.$queryRaw`
-            SELECT id, is_active AS "isActive", date_of_joining AS "dateOfJoining"
-            FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
-          `;
+          const companyId = await resolveEmployeeCompanyId(tx, employeeId);
+          if (!companyId) {
+            return 0;
+          }
+          await lockMonths(tx, companyId, monthsBetween(from, to), 'share');
+          const employee = await lockEmployeeRow(tx, employeeId);
           if (!employee) {
             return 0;
           }
@@ -177,7 +215,7 @@ class AttendanceModel {
     try {
       const range = { gte: toDateOnly(from), lte: toDateOnly(to) };
       const employees = await this.db.employee.findMany({
-        where: {
+        where: scopedWhere({
           ...(employeeId ? { id: employeeId } : {}),
           ...(departmentId ? { departmentId } : {}),
           dateOfJoining: { lte: range.lte },
@@ -192,7 +230,7 @@ class AttendanceModel {
             { punches: { some: { shiftDate: range } } },
             { attendanceDays: { some: { date: range, isFinalized: false } } },
           ],
-        },
+        }),
         select: { id: true },
         orderBy: { id: 'asc' },
       });
@@ -207,7 +245,7 @@ class AttendanceModel {
       return await this.db.attendanceDay.findMany({
         where: {
           AND: [
-            where,
+            scopedWhere(where),
             { isFinalized: false, shiftEndsAt: { lte: now } },
             ...(afterId ? [{ id: { gt: afterId } }] : []),
           ],
@@ -227,13 +265,14 @@ class AttendanceModel {
       return await this.db.$transaction(
         async (tx) => {
           const dateKeys = dates.map((date) => (typeof date === 'string' ? date : formatDateOnly(date))).sort();
-          if (dateKeys.length > 0) {
-            await lockMonths(tx, monthsBetween(dateKeys[0], dateKeys[dateKeys.length - 1]), 'share');
+          const companyId = await resolveEmployeeCompanyId(tx, employeeId);
+          if (!companyId) {
+            return { finalized: 0, pending: 0 };
           }
-          const [employee] = await tx.$queryRaw`
-            SELECT id, is_active AS "isActive", date_of_joining AS "dateOfJoining"
-            FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
-          `;
+          if (dateKeys.length > 0) {
+            await lockMonths(tx, companyId, monthsBetween(dateKeys[0], dateKeys[dateKeys.length - 1]), 'share');
+          }
+          const employee = await lockEmployeeRow(tx, employeeId);
           if (!employee) {
             return { finalized: 0, pending: 0 };
           }
@@ -265,15 +304,27 @@ class AttendanceModel {
 
   async findEmployee(where) {
     try {
-      return await this.db.employee.findUnique({ where, select: employeeSelect });
+      return await this.db.employee.findFirst({ where: scopedWhere(where), select: employeeSelect });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee');
     }
   }
 
+  async findEmployeeCompanyId(employeeId) {
+    try {
+      const employee = await this.db.employee.findFirst({
+        where: scopedWhere({ id: employeeId }),
+        select: { companyId: true },
+      });
+      return employee?.companyId || null;
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch employee company');
+    }
+  }
+
   async departmentExists(id) {
     try {
-      return Boolean(await this.db.department.findUnique({ where: { id }, select: { id: true } }));
+      return Boolean(await this.db.department.findFirst({ where: scopedWhere({ id }), select: { id: true } }));
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch department');
     }
@@ -284,7 +335,7 @@ class AttendanceModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
-          const record = await tx.attendanceDay.findUnique({ where: { id }, include: attendanceInclude });
+          const record = await tx.attendanceDay.findFirst({ where: scopedWhere({ id }), include: attendanceInclude });
           if (!record) {
             return null;
           }
@@ -304,9 +355,10 @@ class AttendanceModel {
 
   async findMany({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.attendanceDay.findMany({ where, skip, take, orderBy, include: attendanceInclude }),
-        this.db.attendanceDay.count({ where }),
+        this.db.attendanceDay.findMany({ where: scoped, skip, take, orderBy, include: attendanceInclude }),
+        this.db.attendanceDay.count({ where: scoped }),
       ]);
       return { items, total };
     } catch (error) {
@@ -316,7 +368,7 @@ class AttendanceModel {
 
   async summarize({ employeeWhere, dateRange, skip, take }) {
     try {
-      const where = { ...employeeWhere, attendanceDays: { some: { date: dateRange } } };
+      const where = scopedWhere({ ...employeeWhere, attendanceDays: { some: { date: dateRange } } });
       const [employees, total] = await this.db.$transaction([
         this.db.employee.findMany({
           where,

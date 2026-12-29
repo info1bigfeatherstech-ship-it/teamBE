@@ -5,6 +5,7 @@ const { BLOCKER_SAMPLE_LIMIT } = require('../constants/months.constants');
 const { lockMonths, rangeOf } = require('../utils/month-lock');
 const attendanceModel = require('../../attendance/models/attendance.model');
 const logger = require('../../../config/logger');
+const { scopedWhere, requireCompanyId } = require('../../../common/tenant/context');
 
 const personSelect = { id: true, email: true, firstName: true, lastName: true };
 
@@ -19,8 +20,8 @@ class MonthsModel {
 
   async findByMonth(month) {
     try {
-      return await this.db.attendanceMonth.findUnique({
-        where: { month },
+      return await this.db.attendanceMonth.findFirst({
+        where: scopedWhere({ month }),
         include: {
           closedBy: { select: personSelect },
           reopenedBy: { select: personSelect },
@@ -33,7 +34,7 @@ class MonthsModel {
 
   async findMany({ year, status }) {
     try {
-      const where = {};
+      const where = scopedWhere({});
       if (year) {
         where.month = { startsWith: `${year}-` };
       }
@@ -56,11 +57,13 @@ class MonthsModel {
   async collectBlockers(month) {
     const { from, to } = rangeOf(month);
     const range = { gte: toDateOnly(from), lte: toDateOnly(to) };
+    const companyId = requireCompanyId();
 
     try {
       const [pendingLeaves, inProgress, missingPunches, missingShifts] = await this.db.$transaction([
         this.db.leaveRequest.findMany({
           where: {
+            companyId,
             status: 'PENDING',
             fromDate: { lte: range.lte },
             toDate: { gte: range.gte },
@@ -75,7 +78,7 @@ class MonthsModel {
           take: BLOCKER_SAMPLE_LIMIT,
         }),
         this.db.attendanceDay.findMany({
-          where: { date: range, isFinalized: false },
+          where: { companyId, date: range, isFinalized: false },
           select: {
             id: true,
             date: true,
@@ -85,7 +88,7 @@ class MonthsModel {
           take: BLOCKER_SAMPLE_LIMIT,
         }),
         this.db.attendanceDay.findMany({
-          where: { date: range, status: 'MISSING_PUNCH' },
+          where: { companyId, date: range, status: 'MISSING_PUNCH' },
           select: {
             id: true,
             date: true,
@@ -96,6 +99,7 @@ class MonthsModel {
         }),
         this.db.employee.findMany({
           where: {
+            companyId,
             isActive: true,
             dateOfJoining: { lte: range.lte },
             OR: [
@@ -117,12 +121,13 @@ class MonthsModel {
 
       const [pendingLeaveCount, inProgressCount, missingPunchCount, missingShiftCount] = await this.db.$transaction([
         this.db.leaveRequest.count({
-          where: { status: 'PENDING', fromDate: { lte: range.lte }, toDate: { gte: range.gte } },
+          where: { companyId, status: 'PENDING', fromDate: { lte: range.lte }, toDate: { gte: range.gte } },
         }),
-        this.db.attendanceDay.count({ where: { date: range, isFinalized: false } }),
-        this.db.attendanceDay.count({ where: { date: range, status: 'MISSING_PUNCH' } }),
+        this.db.attendanceDay.count({ where: { companyId, date: range, isFinalized: false } }),
+        this.db.attendanceDay.count({ where: { companyId, date: range, status: 'MISSING_PUNCH' } }),
         this.db.employee.count({
           where: {
+            companyId,
             isActive: true,
             dateOfJoining: { lte: range.lte },
             OR: [
@@ -172,14 +177,16 @@ class MonthsModel {
   async blockerCounts(tx, month) {
     const { from, to } = rangeOf(month);
     const range = { gte: toDateOnly(from), lte: toDateOnly(to) };
+    const companyId = requireCompanyId();
     const [pendingLeaves, inProgressDays, missingPunches, missingShifts] = await Promise.all([
       tx.leaveRequest.count({
-        where: { status: 'PENDING', fromDate: { lte: range.lte }, toDate: { gte: range.gte } },
+        where: { companyId, status: 'PENDING', fromDate: { lte: range.lte }, toDate: { gte: range.gte } },
       }),
-      tx.attendanceDay.count({ where: { date: range, isFinalized: false } }),
-      tx.attendanceDay.count({ where: { date: range, status: 'MISSING_PUNCH' } }),
+      tx.attendanceDay.count({ where: { companyId, date: range, isFinalized: false } }),
+      tx.attendanceDay.count({ where: { companyId, date: range, status: 'MISSING_PUNCH' } }),
       tx.employee.count({
         where: {
+          companyId,
           isActive: true,
           dateOfJoining: { lte: range.lte },
           OR: [
@@ -202,7 +209,8 @@ class MonthsModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
-          const [locked] = await lockMonths(tx, [month], 'update');
+          const companyId = requireCompanyId();
+          const [locked] = await lockMonths(tx, companyId, [month], 'update');
           if (locked.status === 'CLOSED') {
             return { status: 'already_closed' };
           }
@@ -211,7 +219,7 @@ class MonthsModel {
             return { status: 'blocked', counts };
           }
           const closed = await tx.attendanceMonth.update({
-            where: { month },
+            where: { id: locked.id },
             data: {
               status: 'CLOSED',
               closeNote: note || null,
@@ -236,12 +244,13 @@ class MonthsModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
-          const [locked] = await lockMonths(tx, [month], 'update');
+          const companyId = requireCompanyId();
+          const [locked] = await lockMonths(tx, companyId, [month], 'update');
           if (locked.status !== 'CLOSED') {
             return { status: 'not_closed' };
           }
           const opened = await tx.attendanceMonth.update({
-            where: { month },
+            where: { id: locked.id },
             data: {
               status: 'OPEN',
               reopenReason: reason,

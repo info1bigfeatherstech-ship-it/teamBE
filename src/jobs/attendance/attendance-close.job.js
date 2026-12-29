@@ -2,6 +2,7 @@ const env = require('../../config/env');
 const logger = require('../../config/logger');
 const attendanceService = require('../../modules/attendance/services/attendance.service');
 const { todayInCompany, addDays } = require('../../modules/shifts/utils/shift-time');
+const { runWithRlsBypass } = require('../../common/tenant/context');
 
 const HOUR_MS = 60 * 60 * 1000;
 const FINALIZE_INTERVAL_MS = 5 * 60 * 1000;
@@ -16,7 +17,7 @@ function guarded(name, task) {
     }
     running = true;
     try {
-      return await task();
+      return await runWithRlsBypass(task);
     } catch (error) {
       logger.error(`${name} failed`, { reason: error.message, stack: error.stack });
       return null;

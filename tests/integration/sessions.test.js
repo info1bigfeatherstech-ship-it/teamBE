@@ -17,7 +17,7 @@ const { purgeEndedSessions } = require('../../src/jobs/maintenance/session-clean
 const usersModel = require('../../src/modules/users/models/users.model');
 const rolesModel = require('../../src/modules/roles/models/roles.model');
 const usersService = require('../../src/modules/users/services/users.service');
-const { loginAsAdmin, login, authHeader, getRefreshCookie } = require('../helpers/auth');
+const { loginAsAdmin, login, authHeader, getRefreshCookie, getDefaultCompany } = require('../helpers/auth');
 
 const PASSWORD = 'Settled@123';
 const TEMPORARY_PASSWORD = 'Temporary@123';
@@ -38,8 +38,10 @@ function refresh(cookie) {
 
 /** A user who has already replaced the admin's temporary password. */
 async function createSettledUser(roleCode, overrides = {}) {
+  const company = await getDefaultCompany();
   const user = await getRequiredPrisma().user.create({
     data: {
+      companyId: company.id,
       email: `session.${Date.now()}.${(sequence += 1)}@teamcentro.local`,
       passwordHash: await hashPassword(PASSWORD),
       firstName: 'Session',
@@ -359,7 +361,7 @@ describe('Sessions and passwords', () => {
     const response = await request(app)
       .post('/api/v1/auth/login')
       .set('User-Agent', 'x'.repeat(600))
-      .send({ email: user.email, password: PASSWORD });
+      .send({ companyCode: 'TEAMCENTRO', email: user.email, password: PASSWORD });
 
     assert.equal(response.status, 200);
   });

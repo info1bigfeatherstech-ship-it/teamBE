@@ -145,6 +145,7 @@ class EmployeesService {
     }
 
     return {
+      companyId: actor.companyId,
       email,
       firstName,
       lastName,
@@ -176,7 +177,7 @@ class EmployeesService {
 
     try {
       return await getRequiredPrisma().$transaction(async (tx) => {
-        await lockEmail(tx, payload.email);
+        await lockEmail(tx, payload.email, actor.companyId);
         const department = await employeesModel.lockDepartment(tx, payload.departmentId);
         const designation = await employeesModel.lockDesignation(tx, payload.designationId);
 
@@ -208,6 +209,7 @@ class EmployeesService {
             designationId: payload.designationId,
             reportingManagerId: payload.reportingManagerId || null,
             dateOfJoining: toDateOnly(payload.dateOfJoining),
+            companyId: actor.companyId,
             employmentType: payload.employmentType,
             userId: createdUser?.id || null,
           },

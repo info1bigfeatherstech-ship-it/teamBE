@@ -2,10 +2,11 @@ const attendanceModel = require('../models/attendance.model');
 const attendanceConstants = require('../constants/attendance.constants');
 const { daysInRange, monthRange, buildPunchTimeline } = require('../utils/attendance-calculator');
 const { todayInCompany, toDateOnly, addDays } = require('../../shifts/utils/shift-time');
-const { NotFoundError, ValidationError, ConflictError } = require('../../../common/errors/AppError');
+const { NotFoundError, ValidationError, ConflictError, ForbiddenError } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 const logger = require('../../../config/logger');
 const { findClosedMonths } = require('../../months/utils/month-lock');
+const { getCompanyId } = require('../../../common/tenant/context');
 
 const {
   ATTENDANCE_STATUS,
@@ -116,7 +117,11 @@ class AttendanceService {
       throw new NotFoundError('Department not found');
     }
     if (!skipClosedMonths) {
-      const closed = await findClosedMonths(from, to);
+      const companyId = getCompanyId() || (employeeId ? await attendanceModel.findEmployeeCompanyId(employeeId) : null);
+      if (!companyId) {
+        throw new ForbiddenError('Company context is required');
+      }
+      const closed = await findClosedMonths(companyId, from, to);
       if (closed.length > 0) {
         throw new ConflictError(`Month ${closed.join(', ')} is closed`, { months: closed });
       }

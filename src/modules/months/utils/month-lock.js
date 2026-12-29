@@ -21,26 +21,33 @@ function monthsBetween(from, to) {
   return months;
 }
 
-async function ensureMonthRow(tx, month) {
+async function ensureMonthRow(tx, companyId, month) {
   await tx.$executeRaw`
-    INSERT INTO attendance_months (id, month, status, created_at, updated_at)
-    VALUES (gen_random_uuid(), ${month}, 'OPEN', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-    ON CONFLICT (month) DO NOTHING
+    INSERT INTO attendance_months (id, company_id, month, status, created_at, updated_at)
+    VALUES (gen_random_uuid(), ${companyId}::uuid, ${month}, 'OPEN', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+    ON CONFLICT (company_id, month) DO NOTHING
   `;
 }
 
-async function lockMonths(tx, months, mode) {
+async function lockMonths(tx, companyId, months, mode) {
+  if (!companyId) {
+    throw new ConflictError('Company is required to lock an attendance month');
+  }
   const unique = [...new Set(months)].sort();
   const rows = [];
   for (const month of unique) {
-    await ensureMonthRow(tx, month);
+    await ensureMonthRow(tx, companyId, month);
     const [row] =
       mode === 'update'
         ? await tx.$queryRaw`
-            SELECT id, month, status FROM attendance_months WHERE month = ${month} FOR UPDATE
+            SELECT id, month, status FROM attendance_months
+            WHERE company_id = ${companyId}::uuid AND month = ${month}
+            FOR UPDATE
           `
         : await tx.$queryRaw`
-            SELECT id, month, status FROM attendance_months WHERE month = ${month} FOR SHARE
+            SELECT id, month, status FROM attendance_months
+            WHERE company_id = ${companyId}::uuid AND month = ${month}
+            FOR SHARE
           `;
     if (!row) {
       throw new ConflictError(`Month ${month} could not be locked`);
@@ -50,38 +57,38 @@ async function lockMonths(tx, months, mode) {
   return rows;
 }
 
-async function closedMonthsIn(tx, from, to) {
+async function closedMonthsIn(tx, companyId, from, to) {
   const months = monthsBetween(from, to);
   if (months.length === 0) {
     return [];
   }
   const rows = await tx.attendanceMonth.findMany({
-    where: { month: { in: months }, status: 'CLOSED' },
+    where: { companyId, month: { in: months }, status: 'CLOSED' },
     select: { month: true },
   });
   return rows.map((row) => row.month).sort();
 }
 
-async function assertMonthsOpen(tx, from, to) {
-  const rows = await lockMonths(tx, monthsBetween(from, to), 'share');
+async function assertMonthsOpen(tx, companyId, from, to) {
+  const rows = await lockMonths(tx, companyId, monthsBetween(from, to), 'share');
   const closed = rows.filter((row) => row.status === 'CLOSED').map((row) => row.month);
   if (closed.length > 0) {
     throw new ConflictError(`Month ${closed.join(', ')} is closed`, { months: closed });
   }
 }
 
-async function assertDateOpen(tx, dateOnly) {
-  await assertMonthsOpen(tx, dateOnly, dateOnly);
+async function assertDateOpen(tx, companyId, dateOnly) {
+  await assertMonthsOpen(tx, companyId, dateOnly, dateOnly);
 }
 
-async function findClosedMonths(from, to) {
+async function findClosedMonths(companyId, from, to) {
   try {
     const months = monthsBetween(from, to);
     if (months.length === 0) {
       return [];
     }
     const rows = await getRequiredPrisma().attendanceMonth.findMany({
-      where: { month: { in: months }, status: 'CLOSED' },
+      where: { companyId, month: { in: months }, status: 'CLOSED' },
       select: { month: true },
     });
     return rows.map((row) => row.month).sort();

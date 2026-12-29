@@ -3,15 +3,18 @@ require('dotenv').config({ quiet: true });
 const bcrypt = require('bcrypt');
 const { PrismaPg } = require('@prisma/adapter-pg');
 const { PrismaClient } = require('../../src/generated/prisma');
-
-const LEAVE_TYPES = [
-  { name: 'Casual Leave', code: 'CL', description: 'Short personal leave', isPaid: true, allowHalfDay: true },
-  { name: 'Sick Leave', code: 'SL', description: 'Leave for illness', isPaid: true, allowHalfDay: true },
-  { name: 'Earned Leave', code: 'EL', description: 'Planned earned leave', isPaid: true, allowHalfDay: true },
-  { name: 'Leave Without Pay', code: 'LWP', description: 'Unpaid leave', isPaid: false, allowHalfDay: true },
-];
+const {
+  DEFAULT_COMPANY_CODE,
+  DEFAULT_TIMEZONE,
+  DEFAULT_LEAVE_TYPES,
+} = require('../../src/modules/companies/constants/companies.constants');
 
 const SYSTEM_ROLES = [
+  {
+    name: 'Platform Administrator',
+    code: 'PLATFORM_ADMIN',
+    description: 'Creates and manages companies',
+  },
   {
     name: 'Administrator',
     code: 'ADMIN',
@@ -34,6 +37,18 @@ const SYSTEM_ROLES = [
   },
 ];
 
+async function upsertUser(prisma, { email, companyId, data, update }) {
+  const existing = await prisma.user.findFirst({
+    where: companyId ? { companyId, email } : { companyId: null, email },
+  });
+
+  if (existing) {
+    return prisma.user.update({ where: { id: existing.id }, data: update });
+  }
+
+  return prisma.user.create({ data: { email, companyId, ...data } });
+}
+
 async function main() {
   if (!process.env.DATABASE_URL) {
     throw new Error('DATABASE_URL is required to seed the database');
@@ -44,6 +59,9 @@ async function main() {
   // The development default is documented publicly, so it must never reach production.
   if (isProduction && !process.env.ADMIN_PASSWORD) {
     throw new Error('ADMIN_PASSWORD is required to seed a production database');
+  }
+  if (isProduction && !process.env.PLATFORM_ADMIN_PASSWORD) {
+    throw new Error('PLATFORM_ADMIN_PASSWORD is required to seed a production database');
   }
 
   const adapter = new PrismaPg({ connectionString: process.env.DATABASE_URL });
@@ -67,22 +85,40 @@ async function main() {
       });
     }
 
+    const company = await prisma.company.upsert({
+      where: { code: DEFAULT_COMPANY_CODE },
+      update: {
+        name: 'Team Centro',
+        timezone: DEFAULT_TIMEZONE,
+        isActive: true,
+      },
+      create: {
+        name: 'Team Centro',
+        code: DEFAULT_COMPANY_CODE,
+        timezone: DEFAULT_TIMEZONE,
+        isActive: true,
+      },
+    });
+
     const adminRole = await prisma.role.findUnique({ where: { code: 'ADMIN' } });
+    const platformRole = await prisma.role.findUnique({ where: { code: 'PLATFORM_ADMIN' } });
     const adminEmail = (process.env.ADMIN_EMAIL || 'admin@teamcentro.local').toLowerCase();
     const adminPassword = process.env.ADMIN_PASSWORD || 'Admin@12345';
-    const passwordHash = await bcrypt.hash(adminPassword, 12);
+    const platformEmail = (process.env.PLATFORM_ADMIN_EMAIL || 'platform@teamcentro.local').toLowerCase();
+    const platformPassword = process.env.PLATFORM_ADMIN_PASSWORD || 'Platform@12345';
 
-    await prisma.user.upsert({
-      where: { email: adminEmail },
+    await upsertUser(prisma, {
+      email: adminEmail,
+      companyId: company.id,
       update: {
         firstName: 'System',
         lastName: 'Admin',
         roleId: adminRole.id,
         isActive: true,
+        companyId: company.id,
       },
-      create: {
-        email: adminEmail,
-        passwordHash,
+      data: {
+        passwordHash: await bcrypt.hash(adminPassword, 12),
         firstName: 'System',
         lastName: 'Admin',
         roleId: adminRole.id,
@@ -91,9 +127,29 @@ async function main() {
       },
     });
 
-    for (const leaveType of LEAVE_TYPES) {
+    await upsertUser(prisma, {
+      email: platformEmail,
+      companyId: null,
+      update: {
+        firstName: 'Platform',
+        lastName: 'Admin',
+        roleId: platformRole.id,
+        isActive: true,
+        companyId: null,
+      },
+      data: {
+        passwordHash: await bcrypt.hash(platformPassword, 12),
+        firstName: 'Platform',
+        lastName: 'Admin',
+        roleId: platformRole.id,
+        isActive: true,
+        mustChangePassword: isProduction,
+      },
+    });
+
+    for (const leaveType of DEFAULT_LEAVE_TYPES) {
       await prisma.leaveType.upsert({
-        where: { code: leaveType.code },
+        where: { companyId_code: { companyId: company.id, code: leaveType.code } },
         update: {
           name: leaveType.name,
           description: leaveType.description,
@@ -101,13 +157,15 @@ async function main() {
           allowHalfDay: leaveType.allowHalfDay,
           isActive: true,
         },
-        create: leaveType,
+        create: { ...leaveType, companyId: company.id },
       });
     }
 
     console.log(`Seeded ${SYSTEM_ROLES.length} system roles`);
-    console.log(`Seeded ${LEAVE_TYPES.length} leave types`);
+    console.log(`Seeded company ${company.code}`);
+    console.log(`Seeded ${DEFAULT_LEAVE_TYPES.length} leave types`);
     console.log(`Seeded admin user ${adminEmail}`);
+    console.log(`Seeded platform admin ${platformEmail}`);
   } finally {
     await prisma.$disconnect();
   }

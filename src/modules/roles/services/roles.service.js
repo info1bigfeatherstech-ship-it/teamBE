@@ -2,9 +2,14 @@ const rolesModel = require('../models/roles.model');
 const { NotFoundError, ConflictError, ForbiddenError } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 const { manageableRoleCodes, canManageRole } = require('../utils/role-policy');
+const { SYSTEM_ROLE_CODES } = require('../constants/roles.constants');
 
 class RolesService {
   async createRole(payload) {
+    if (payload.code === SYSTEM_ROLE_CODES.PLATFORM_ADMIN) {
+      throw new ForbiddenError('PLATFORM_ADMIN cannot be created as a company role');
+    }
+
     const existing = await rolesModel.findByCode(payload.code);
 
     if (existing) {
@@ -45,6 +50,8 @@ class RolesService {
     const allowed = manageableRoleCodes(actor);
     if (allowed !== null) {
       where.code = { in: allowed };
+    } else {
+      where.code = { not: SYSTEM_ROLE_CODES.PLATFORM_ADMIN };
     }
 
     if (typeof query.isActive === 'boolean') {
@@ -81,12 +88,20 @@ class RolesService {
   async updateRole(id, payload) {
     const role = await this.getRoleById(id);
 
+    if (role.code === SYSTEM_ROLE_CODES.PLATFORM_ADMIN) {
+      throw new NotFoundError('Role not found');
+    }
+
     if (role.isSystem && payload.code && payload.code !== role.code) {
       throw new ForbiddenError('System role code cannot be changed');
     }
 
     if (role.isSystem && payload.isActive === false) {
       throw new ForbiddenError('System roles cannot be deactivated');
+    }
+
+    if (payload.code === SYSTEM_ROLE_CODES.PLATFORM_ADMIN) {
+      throw new ForbiddenError('PLATFORM_ADMIN cannot be used as a company role');
     }
 
     if (payload.code && payload.code !== role.code) {
@@ -106,6 +121,10 @@ class RolesService {
 
   async deactivateRole(id) {
     const role = await this.getRoleById(id);
+
+    if (role.code === SYSTEM_ROLE_CODES.PLATFORM_ADMIN) {
+      throw new NotFoundError('Role not found');
+    }
 
     if (role.isSystem) {
       throw new ForbiddenError('System roles cannot be deactivated');

@@ -4,6 +4,7 @@ const { toDateOnly, formatDateOnly, addDays } = require('../../shifts/utils/shif
 const { officeDateOf, officeTimeOf, resolveShiftDate } = require('../../punches/utils/punch-time');
 const attendanceModel = require('../../attendance/models/attendance.model');
 const { lockMonths, monthsBetween, assertDateOpen } = require('../../months/utils/month-lock');
+const { scopedWhere, requireCompanyId } = require('../../../common/tenant/context');
 const employeeSelect = {
   id: true,
   employeeCode: true,
@@ -50,9 +51,10 @@ class CorrectionsModel {
   }
 
   async lockEmployee(tx, employeeId) {
+    const companyId = requireCompanyId();
     const [row] = await tx.$queryRaw`
-      SELECT id, employee_code AS "employeeCode", is_active AS "isActive", date_of_joining AS "dateOfJoining"
-      FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
+      SELECT id, company_id AS "companyId", employee_code AS "employeeCode", is_active AS "isActive", date_of_joining AS "dateOfJoining"
+      FROM employees WHERE id = ${employeeId}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
     `;
     return row || null;
   }
@@ -77,7 +79,7 @@ class CorrectionsModel {
   }
 
   async writeCorrection(tx, data) {
-    return tx.punchCorrection.create({ data, include: correctionInclude });
+    return tx.punchCorrection.create({ data: { ...data, companyId: requireCompanyId() }, include: correctionInclude });
   }
 
   /**
@@ -90,7 +92,8 @@ class CorrectionsModel {
         async (tx) => {
           const officeDate = officeDateOf(punchedAt);
           // Night-shift checkout can belong to the previous day, so lock both months first.
-          await lockMonths(tx, monthsBetween(addDays(officeDate, -1), officeDate), 'share');
+          const companyId = requireCompanyId();
+          await lockMonths(tx, companyId, monthsBetween(addDays(officeDate, -1), officeDate), 'share');
 
           const employee = await this.lockEmployee(tx, employeeId);
           if (!employee) {
@@ -117,7 +120,7 @@ class CorrectionsModel {
           if (resolved.shiftDate < joining) {
             return { status: 'before_joining' };
           }
-          await assertDateOpen(tx, resolved.shiftDate);
+          await assertDateOpen(tx, companyId, resolved.shiftDate);
 
           const samePunch = await tx.punch.findFirst({
             where: { employeeId: employee.id, punchedAt, source: 'MANUAL' },
@@ -129,6 +132,7 @@ class CorrectionsModel {
           const before = snapshot(await this.readDay(tx, employee.id, resolved.shiftDate));
           const punch = await tx.punch.create({
             data: {
+              companyId,
               employeeId: employee.id,
               employeeCode: employee.employeeCode,
               punchedAt,
@@ -173,14 +177,15 @@ class CorrectionsModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
-          const found = await tx.punch.findUnique({
-            where: { id: punchId },
+          const companyId = requireCompanyId();
+          const found = await tx.punch.findFirst({
+            where: { id: punchId, companyId },
             select: { employeeId: true, shiftDate: true },
           });
           if (!found) {
             return { status: 'punch_missing' };
           }
-          await assertDateOpen(tx, formatDateOnly(found.shiftDate));
+          await assertDateOpen(tx, companyId, formatDateOnly(found.shiftDate));
 
           const employee = await this.lockEmployee(tx, found.employeeId);
           if (!employee) {
@@ -232,7 +237,7 @@ class CorrectionsModel {
 
   async findById(id) {
     try {
-      return await this.db.punchCorrection.findUnique({ where: { id }, include: correctionInclude });
+      return await this.db.punchCorrection.findFirst({ where: scopedWhere({ id }), include: correctionInclude });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch correction');
     }
@@ -240,8 +245,8 @@ class CorrectionsModel {
 
   async findEmployeeByUserId(userId) {
     try {
-      return await this.db.employee.findUnique({
-        where: { userId },
+      return await this.db.employee.findFirst({
+        where: scopedWhere({ userId }),
         select: employeeSelect,
       });
     } catch (error) {
@@ -251,9 +256,10 @@ class CorrectionsModel {
 
   async findMany({ where, skip, take, orderBy }) {
     try {
+      const scoped = scopedWhere(where);
       const [items, total] = await this.db.$transaction([
-        this.db.punchCorrection.findMany({ where, skip, take, orderBy, include: correctionInclude }),
-        this.db.punchCorrection.count({ where }),
+        this.db.punchCorrection.findMany({ where: scoped, skip, take, orderBy, include: correctionInclude }),
+        this.db.punchCorrection.count({ where: scoped }),
       ]);
       return { items, total };
     } catch (error) {

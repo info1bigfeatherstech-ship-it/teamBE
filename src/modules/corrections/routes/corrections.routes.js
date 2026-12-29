@@ -2,6 +2,7 @@ const { Router } = require('express');
 const correctionsController = require('../controllers/corrections.controller');
 const validate = require('../../../common/middleware/validate.middleware');
 const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
+const { requireCompany } = require('../../../common/middleware/company.middleware');
 const {
   addSchema,
   punchActionSchema,
@@ -16,7 +17,7 @@ const canWrite = authorize('ADMIN', 'HR');
 
 router.get('/status', correctionsController.getStatus);
 
-router.use(authenticate);
+router.use(authenticate, requireCompany);
 
 router.get('/me', validate(myListSchema), correctionsController.listOwn);
 router.get('/me/:id', validate(correctionIdSchema), correctionsController.getOwnById);

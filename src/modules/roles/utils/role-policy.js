@@ -13,6 +13,9 @@ function manageableRoleCodes(actor) {
 }
 
 function canManageRole(actor, roleCode) {
+  if (roleCode === SYSTEM_ROLE_CODES.PLATFORM_ADMIN) {
+    return false;
+  }
   const allowed = manageableRoleCodes(actor);
   return allowed === null || allowed.includes(roleCode);
 }

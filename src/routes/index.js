@@ -3,6 +3,7 @@
  * Each module exposes its own router from src/modules/<module>/index.js
  */
 const authModule = require('../modules/auth');
+const companiesModule = require('../modules/companies');
 const usersModule = require('../modules/users');
 const rolesModule = require('../modules/roles');
 const employeesModule = require('../modules/employees');
@@ -26,6 +27,7 @@ const realtimeModule = require('../modules/realtime');
 
 const moduleRouters = [
   { path: authModule.routePrefix, router: authModule.routes },
+  { path: companiesModule.routePrefix, router: companiesModule.routes },
   { path: usersModule.routePrefix, router: usersModule.routes },
   { path: rolesModule.routePrefix, router: rolesModule.routes },
   { path: employeesModule.routePrefix, router: employeesModule.routes },
