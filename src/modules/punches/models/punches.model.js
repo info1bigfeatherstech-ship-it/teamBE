@@ -3,6 +3,7 @@ const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { toDateOnly, formatDateOnly, addDays } = require('../../shifts/utils/shift-time');
 const { officeTimeOf, resolveShiftDate } = require('../utils/punch-time');
 const attendanceModel = require('../../attendance/models/attendance.model');
+const { lockMonths, monthsBetween, assertMonthsOpen } = require('../../months/utils/month-lock');
 
 const punchInclude = {
   employee: {
@@ -84,6 +85,9 @@ class PunchesModel {
   }) {
     try {
       return await this.db.$transaction(async (tx) => {
+        // Night-shift checkout can belong to the previous day, so lock both months first.
+        await lockMonths(tx, monthsBetween(addDays(officeDate, -1), officeDate), 'share');
+
         const [employee] = await tx.$queryRaw`
           SELECT id, employee_code AS "employeeCode", is_active AS "isActive", date_of_joining AS "dateOfJoining"
           FROM employees WHERE employee_code = ${employeeCode} FOR UPDATE
@@ -117,6 +121,7 @@ class PunchesModel {
         if (resolved.shiftDate < joining) {
           return { status: 'before_joining' };
         }
+        await assertMonthsOpen(tx, resolved.shiftDate, resolved.shiftDate);
 
         if (rawEventId) {
           const sameEvent = await tx.punch.findFirst({ where: { rawEventId } });

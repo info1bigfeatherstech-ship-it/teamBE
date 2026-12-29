@@ -57,8 +57,11 @@ function errorMiddleware(err, req, res, next) {
     });
   }
 
-  // Validation details describe the client's own input, so forms need them in production too.
-  const exposeDetails = !env.isProduction || mappedError.name === 'ValidationError';
+  // Validation and conflict details tell the client what to fix, so forms need them in production too.
+  const exposeDetails =
+    !env.isProduction ||
+    mappedError.name === 'ValidationError' ||
+    mappedError.name === 'ConflictError';
 
   return failure(res, {
     statusCode,

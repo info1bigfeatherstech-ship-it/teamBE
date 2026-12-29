@@ -4,6 +4,7 @@ const { ConflictError } = require('../../../common/errors/AppError');
 const { toDateOnly, formatDateOnly, todayInCompany } = require('../../shifts/utils/shift-time');
 const { countLeaveDays, halfDaysConflict } = require('../utils/leave-days');
 const attendanceModel = require('../../attendance/models/attendance.model');
+const { assertMonthsOpen } = require('../../months/utils/month-lock');
 
 const employeeSelect = {
   id: true,
@@ -181,6 +182,7 @@ class LeavesModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
+          await assertMonthsOpen(tx, fromDate, toDate);
           const locked = await this.lockEmployee(tx, employee.id);
           if (!locked) {
             return { status: 'employee_missing' };
@@ -286,6 +288,7 @@ class LeavesModel {
           if (!current) {
             return { status: 'missing' };
           }
+          await assertMonthsOpen(tx, formatDateOnly(current.fromDate), formatDateOnly(current.toDate));
           await this.lockEmployee(tx, current.employeeId);
           const [locked] = await tx.$queryRaw`
             SELECT id, status FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE
@@ -349,6 +352,7 @@ class LeavesModel {
           if (!current) {
             return { status: 'missing' };
           }
+          await assertMonthsOpen(tx, formatDateOnly(current.fromDate), formatDateOnly(current.toDate));
           await this.lockEmployee(tx, current.employeeId);
           const [locked] = await tx.$queryRaw`
             SELECT id, status FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE

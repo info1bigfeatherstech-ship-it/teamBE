@@ -1,0 +1,18 @@
+const MODULE_NAME = 'months';
+const ROUTE_PREFIX = '/months';
+
+const MONTH_STATUSES = ['OPEN', 'READY', 'CLOSED'];
+const MONTH_REGEX = /^\d{4}-(0[1-9]|1[0-2])$/;
+const MIN_REASON_LENGTH = 5;
+const MAX_REASON_LENGTH = 500;
+const BLOCKER_SAMPLE_LIMIT = 20;
+
+module.exports = {
+  MODULE_NAME,
+  ROUTE_PREFIX,
+  MONTH_STATUSES,
+  MONTH_REGEX,
+  MIN_REASON_LENGTH,
+  MAX_REASON_LENGTH,
+  BLOCKER_SAMPLE_LIMIT,
+};

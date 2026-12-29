@@ -3,6 +3,7 @@ const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { toDateOnly, formatDateOnly, addDays } = require('../../shifts/utils/shift-time');
 const { officeDateOf, officeTimeOf, resolveShiftDate } = require('../../punches/utils/punch-time');
 const attendanceModel = require('../../attendance/models/attendance.model');
+const { lockMonths, monthsBetween, assertDateOpen } = require('../../months/utils/month-lock');
 const employeeSelect = {
   id: true,
   employeeCode: true,
@@ -87,12 +88,15 @@ class CorrectionsModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
+          const officeDate = officeDateOf(punchedAt);
+          // Night-shift checkout can belong to the previous day, so lock both months first.
+          await lockMonths(tx, monthsBetween(addDays(officeDate, -1), officeDate), 'share');
+
           const employee = await this.lockEmployee(tx, employeeId);
           if (!employee) {
             return { status: 'employee_missing' };
           }
 
-          const officeDate = officeDateOf(punchedAt);
           const joining = formatDateOnly(employee.dateOfJoining);
           if (officeDate < joining) {
             return { status: 'before_joining' };
@@ -113,6 +117,7 @@ class CorrectionsModel {
           if (resolved.shiftDate < joining) {
             return { status: 'before_joining' };
           }
+          await assertDateOpen(tx, resolved.shiftDate);
 
           const samePunch = await tx.punch.findFirst({
             where: { employeeId: employee.id, punchedAt, source: 'MANUAL' },
@@ -170,11 +175,12 @@ class CorrectionsModel {
         async (tx) => {
           const found = await tx.punch.findUnique({
             where: { id: punchId },
-            select: { employeeId: true },
+            select: { employeeId: true, shiftDate: true },
           });
           if (!found) {
             return { status: 'punch_missing' };
           }
+          await assertDateOpen(tx, formatDateOnly(found.shiftDate));
 
           const employee = await this.lockEmployee(tx, found.employeeId);
           if (!employee) {

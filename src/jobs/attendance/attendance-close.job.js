@@ -28,7 +28,11 @@ function guarded(name, task) {
 
 const runAttendanceClose = guarded('Attendance close job', () => {
   const today = todayInCompany();
-  return attendanceService.calculate({ from: addDays(today, -LOOKBACK_DAYS), to: today });
+  return attendanceService.calculate({
+    from: addDays(today, -LOOKBACK_DAYS),
+    to: today,
+    skipClosedMonths: true,
+  });
 });
 
 const runAttendanceFinalize = guarded('Attendance finalize job', async () => {

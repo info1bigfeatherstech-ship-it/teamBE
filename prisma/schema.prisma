@@ -49,6 +49,8 @@ model User {
   createdLeaveRequests       LeaveRequest[]    @relation("LeaveCreatedBy")
   decidedLeaveRequests       LeaveRequest[]    @relation("LeaveDecidedBy")
   cancelledLeaveRequests     LeaveRequest[]    @relation("LeaveCancelledBy")
+  closedAttendanceMonths     AttendanceMonth[] @relation("AttendanceMonthClosedBy")
+  reopenedAttendanceMonths   AttendanceMonth[] @relation("AttendanceMonthReopenedBy")
 
   @@index([roleId])
   @@index([isActive])
@@ -384,6 +386,31 @@ model AttendanceDay {
   @@index([shiftId])
   @@index([leaveRequestId])
   @@map("attendance_days")
+}
+
+enum AttendanceMonthStatus {
+  OPEN
+  CLOSED
+}
+
+/// One company calendar month. CLOSED freezes punches, corrections, leave writes, and attendance recalculation.
+model AttendanceMonth {
+  id                 String                 @id @default(uuid()) @db.Uuid
+  month              String                 @unique @db.VarChar(7)
+  status             AttendanceMonthStatus  @default(OPEN)
+  closeNote          String?                @map("close_note") @db.VarChar(500)
+  closedAt           DateTime?              @map("closed_at") @db.Timestamptz(3)
+  closedByUserId     String?                @map("closed_by_user_id") @db.Uuid
+  closedBy           User?                  @relation("AttendanceMonthClosedBy", fields: [closedByUserId], references: [id], onDelete: Restrict)
+  reopenReason       String?                @map("reopen_reason") @db.VarChar(500)
+  reopenedAt         DateTime?              @map("reopened_at") @db.Timestamptz(3)
+  reopenedByUserId   String?                @map("reopened_by_user_id") @db.Uuid
+  reopenedBy         User?                  @relation("AttendanceMonthReopenedBy", fields: [reopenedByUserId], references: [id], onDelete: Restrict)
+  createdAt          DateTime               @default(now()) @map("created_at")
+  updatedAt          DateTime               @updatedAt @map("updated_at")
+
+  @@index([status])
+  @@map("attendance_months")
 }
 
 /// One row per login. Access tokens carry its id, so revoking it ends that login immediately.

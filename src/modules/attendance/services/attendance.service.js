@@ -5,6 +5,7 @@ const { todayInCompany, toDateOnly, addDays } = require('../../shifts/utils/shif
 const { NotFoundError, ValidationError, ConflictError } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 const logger = require('../../../config/logger');
+const { findClosedMonths } = require('../../months/utils/month-lock');
 
 const {
   ATTENDANCE_STATUS,
@@ -98,7 +99,7 @@ class AttendanceService {
     return attendanceModel.getStatus(attendanceConstants.MODULE_NAME);
   }
 
-  async calculate({ from, to = from, employeeId, departmentId }, now) {
+  async calculate({ from, to = from, employeeId, departmentId, skipClosedMonths = false }, now) {
     if (from > to) {
       throw fieldError('from', 'from cannot be after to');
     }
@@ -113,6 +114,12 @@ class AttendanceService {
     }
     if (departmentId && !(await attendanceModel.departmentExists(departmentId))) {
       throw new NotFoundError('Department not found');
+    }
+    if (!skipClosedMonths) {
+      const closed = await findClosedMonths(from, to);
+      if (closed.length > 0) {
+        throw new ConflictError(`Month ${closed.join(', ')} is closed`, { months: closed });
+      }
     }
 
     const employeeIds = await attendanceModel.findEmployeeIdsForCalculation({

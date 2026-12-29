@@ -1,6 +1,6 @@
 # Team Centro API for Frontend
 
-Frontend handoff for Designations, Employees, Shifts, Punches, Attendance, Corrections, and Leaves.
+Frontend handoff for Designations, Employees, Shifts, Punches, Attendance, Corrections, Leaves, and Months.
 
 Base URL: `http://localhost:4001/api/v1`
 
@@ -35,6 +35,7 @@ CORS currently allows `http://localhost:5173`. Another frontend origin must be a
 | Leave type | Company leave policy | `CL` paid, `LWP` unpaid |
 | Leave balance | Yearly entitlement for one paid type | 12 allocated, 1 pending, 11 available |
 | Leave request | One application from a date to a date | `PENDING`, then `APPROVED` |
+| Attendance month | One company calendar month | `READY`, then `CLOSED` |
 
 `POST /users` creates a standalone login for someone who is not an employee. It does not accept a department or designation, and it returns `409` when the email belongs to an employee.
 
@@ -60,6 +61,8 @@ An employee can exist without a login. Create an employee's login with the emplo
 | Read own attendance with `/attendance/me` | Yes | Yes | Yes | Yes |
 | Read own corrections with `/corrections/me` | Yes | Yes | Yes | Yes |
 | Apply, view, and cancel own pending leave with `/leaves/me` | Yes | Yes | Yes | Yes |
+| Read months and close an ended month | Yes | Yes | No | No |
+| Reopen a closed month | Yes | No | No | No |
 
 `MANAGER` and `EMPLOYEE` receive `403` on write calls. Missing or expired login receives `401`.
 
@@ -777,6 +780,8 @@ With neither `employeeId` nor `departmentId`, every employee with a shift is cal
 
 If `failedEmployeeIds` is not empty, show a warning and allow a retry.
 
+If the range touches a `CLOSED` month, the call returns `409`. The hourly job skips closed dates and still calculates open dates in the lookback window.
+
 ### List
 
 `GET /attendance`
@@ -1375,6 +1380,91 @@ Any logged-in user linked to an employee can call these.
 
 After approval, `GET /attendance` for a past or current date shows `LEAVE` or `HALF_DAY` when there is no punch. A future approved date is calculated when that day arrives.
 
+## Months
+
+A calendar month uses Asia/Kolkata. Stored status is `OPEN` or `CLOSED`. The API also returns `READY` when the month has ended and is not closed. A previous month stays writable until `ADMIN` or `HR` closes it.
+
+`GET /months` and `GET /months/:month` need `ADMIN` or `HR`. `GET /months/status` is public.
+
+| Method | URL | Who | Query or body |
+|---|---|---|---|
+| GET | `/months` | ADMIN, HR | Optional query: `year`, `status` (`OPEN`, `READY`, `CLOSED`) |
+| GET | `/months/:month` | ADMIN, HR | Path `YYYY-MM`. No body |
+| POST | `/months/:month/close` | ADMIN, HR | Optional body: `note` (5-500 characters) |
+| POST | `/months/:month/reopen` | ADMIN | Required body: `reason` (5-500 characters) |
+
+`GET /months`
+
+```http
+GET /api/v1/months?year=2026&status=READY
+```
+
+`year` defaults to the current company year. Each item has `month`, `status`, `storedStatus`, `from`, `to`, and close/reopen fields. List items do not include blockers.
+
+`GET /months/:month`
+
+```http
+GET /api/v1/months/2026-03
+```
+
+While the month is not closed, `blockers` lists samples and full counts:
+
+```json
+{
+  "month": "2026-03",
+  "status": "READY",
+  "storedStatus": "OPEN",
+  "from": "2026-03-01",
+  "to": "2026-03-31",
+  "closeNote": null,
+  "closedAt": null,
+  "closedBy": null,
+  "reopenReason": null,
+  "reopenedAt": null,
+  "reopenedBy": null,
+  "blockers": {
+    "pendingLeaves": { "count": 0, "items": [] },
+    "inProgressDays": { "count": 0, "items": [] },
+    "missingPunches": { "count": 1, "items": [{ "id": "uuid", "date": "2026-03-04", "employee": { "id": "uuid", "employeeCode": "EMP-001", "firstName": "Rahul", "lastName": "Sharma", "fullName": "Rahul Sharma" } }] },
+    "missingShifts": { "count": 0, "items": [] }
+  }
+}
+```
+
+Each blocker list returns at most 20 sample rows. Use `count` for the real total. A missing-shift blocker is an active employee who joined by month end, has punches or leave in the month, and has no shift assignment overlapping that month.
+
+`POST /months/:month/close`
+
+```json
+{ "note": "March attendance frozen" }
+```
+
+`note` is optional. An empty body `{}` is allowed. Close is allowed only after the month has ended. The server recalculates the month, then refuses close with `409` if any blocker remains. A successful close returns `status: CLOSED` and `blockers: null`.
+
+Close blockers:
+
+- Pending leave that overlaps the month
+- Attendance days still `IN_PROGRESS`
+- Attendance days with `MISSING_PUNCH`
+- Missing shift for an employee with punches or leave in the month
+
+After close, these writes return `409` with message `Month YYYY-MM is closed`:
+
+- Punch whose shift date is in that month
+- Correction add, ignore, or restore for that month
+- Leave create, approve, reject, or cancel whose dates touch that month
+- `POST /attendance/calculate` for a range that touches that month
+
+Reads stay allowed.
+
+`POST /months/:month/reopen`
+
+```json
+{ "reason": "Checkout correction needed" }
+```
+
+Only `ADMIN` can reopen. `HR` receives `403`. After reopen the month is writable again. Payroll should later use only `CLOSED` months.
+
 ## Checks the form should handle
 
 | Action | Result |
@@ -1410,6 +1500,11 @@ After approval, `GET /attendance` for a past or current date shows `LEAVE` or `H
 | Overlapping leave, insufficient balance, no shift, weekly-off-only range, joining date, year change, or inactive employee | `409` |
 | Decide own leave, manager decides someone else's report, or employee cancels approved leave | `403` |
 | Approve or reject a request that is not pending | `409` |
+| Punch, correction, leave write, or attendance calculate on a closed month | `409` |
+| Close the current or a future month, close with blockers, or reopen a month that is not closed | `409` |
+| Reopen as `HR` | `403` |
+| Invalid month such as `2026-13` | `422` |
+| Reopen without a reason, or a reason shorter than 5 characters | `422` |
 
 ## Suggested screens
 
@@ -1427,3 +1522,4 @@ After approval, `GET /attendance` for a past or current date shows `LEAVE` or `H
 12. My attendance page for employees, with their correction history.
 13. Leave type and yearly balance screens for ADMIN and HR.
 14. Leave request list with approve, reject, and cancel. Employee apply-leave form and own request list.
+15. Month close screen for ADMIN and HR: year list, blocker counts, close, and ADMIN reopen with a reason.

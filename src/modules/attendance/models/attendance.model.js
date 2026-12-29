@@ -2,6 +2,7 @@ const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { toDateOnly, formatDateOnly } = require('../../shifts/utils/shift-time');
 const { calculateAttendanceDay, eachDate } = require('../utils/attendance-calculator');
+const { lockMonths, monthsBetween, closedMonthsIn, monthOf } = require('../../months/utils/month-lock');
 
 const employeeSelect = {
   id: true,
@@ -106,8 +107,13 @@ class AttendanceModel {
       }
     };
 
+    const closed = new Set(await closedMonthsIn(tx, start, to));
+
     let written = 0;
     for (const date of eachDate(start, to)) {
+      if (closed.has(monthOf(date))) {
+        continue;
+      }
       const assignment = assignmentOn(assignments, date);
       if (!assignment) {
         continue;
@@ -149,6 +155,7 @@ class AttendanceModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
+          await lockMonths(tx, monthsBetween(from, to), 'share');
           const [employee] = await tx.$queryRaw`
             SELECT id, is_active AS "isActive", date_of_joining AS "dateOfJoining"
             FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
@@ -219,6 +226,10 @@ class AttendanceModel {
     try {
       return await this.db.$transaction(
         async (tx) => {
+          const dateKeys = dates.map((date) => (typeof date === 'string' ? date : formatDateOnly(date))).sort();
+          if (dateKeys.length > 0) {
+            await lockMonths(tx, monthsBetween(dateKeys[0], dateKeys[dateKeys.length - 1]), 'share');
+          }
           const [employee] = await tx.$queryRaw`
             SELECT id, is_active AS "isActive", date_of_joining AS "dateOfJoining"
             FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE

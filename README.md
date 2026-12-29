@@ -62,6 +62,7 @@ Route → Validator → Controller → Service → Model → Database
 | `attendance` | Daily attendance calculation |
 | `corrections` | HR punch corrections and audit history |
 | `leaves` | Leave types, balances, requests |
+| `months` | Attendance month close, blockers, and reopen |
 | `payroll` | Salary, deductions, payslips |
 | `tasks` | Tasks and projects |
 | `dashboard` | Summary widgets |
@@ -239,13 +240,13 @@ Until office machines are connected, `ADMIN` or `HR` records `SIMULATOR` or `MAN
 | GET | `/punches` | List punches (`employeeId`, `employeeCode`, `source`, `method`, `isIgnored`, `from`, `to`) |
 | GET | `/punches/:id` | Get punch by id |
 
-A shift assignment cannot start on or before a date that already has punches.
+A shift assignment cannot start on or before a date that already has punches. A punch whose shift date falls in a `CLOSED` month returns `409`.
 
 ## Attendance APIs
 
 `ADMIN` and `HR` can calculate attendance. `MANAGER` can read it. Any login linked to an employee can read its own attendance.
 
-Attendance is recalculated whenever a punch is recorded, and an hourly job closes the last three days. The first punch is check-in. While the shift is running, `checkOutAt` stays `null` and the latest punch is shown in `lastPunchAt`. After the shift ends, the last punch becomes check-out and `isFinalized` becomes `true`. A job every 5 minutes finalizes ended shifts, and reads finalize them too. Summary time totals include only finalized days. Break is deducted when the employee stayed at least half of the shift. A full day needs `ATTENDANCE_FULL_DAY_PERCENT` (75) of scheduled minutes and a half day needs `ATTENDANCE_HALF_DAY_PERCENT` (40). A shift that has not ended stays `IN_PROGRESS`.
+Attendance is recalculated whenever a punch is recorded, and an hourly job closes the last three days. The first punch is check-in. While the shift is running, `checkOutAt` stays `null` and the latest punch is shown in `lastPunchAt`. After the shift ends, the last punch becomes check-out and `isFinalized` becomes `true`. A job every 5 minutes finalizes ended shifts, and reads finalize them too. Summary time totals include only finalized days. Break is deducted when the employee stayed at least half of the shift. A full day needs `ATTENDANCE_FULL_DAY_PERCENT` (75) of scheduled minutes and a half day needs `ATTENDANCE_HALF_DAY_PERCENT` (40). A shift that has not ended stays `IN_PROGRESS`. After a month is `CLOSED`, `POST /attendance/calculate` for a range that touches that month returns `409`. The hourly job skips closed dates. Reads stay allowed.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -261,7 +262,7 @@ Attendance is recalculated whenever a punch is recorded, and an hourly job close
 
 `ADMIN` and `HR` can correct punches. `MANAGER` can read corrections. Any login linked to an employee can read its own corrections.
 
-A punch is never edited or deleted. Adding a missing punch creates a `MANUAL` punch. Ignoring a punch sets `isIgnored` so attendance skips it. Restoring brings it back. Each action needs a reason and recalculates that day's attendance.
+A punch is never edited or deleted. Adding a missing punch creates a `MANUAL` punch. Ignoring a punch sets `isIgnored` so attendance skips it. Restoring brings it back. Each action needs a reason and recalculates that day's attendance. A correction on a `CLOSED` month returns `409`.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -306,7 +307,7 @@ Seeded types are `CL`, `SL`, `EL` (paid) and `LWP` (unpaid). A paid request hold
 GET /api/v1/leaves/balances?employeeId=<employee-id>&year=2026
 ```
 
-Leave type CRUD is for `ADMIN` and `HR`. `DELETE /leaves/types/:id` deactivates the type. Send `PATCH /leaves/types/:id` with `{ "isActive": true }` to reactivate it.
+Leave type CRUD is for `ADMIN` and `HR`. `DELETE /leaves/types/:id` deactivates the type. Send `PATCH /leaves/types/:id` with `{ "isActive": true }` to reactivate it. Create, approve, reject, and cancel return `409` when the leave dates touch a `CLOSED` month.
 
 ```json
 {
@@ -317,6 +318,36 @@ Leave type CRUD is for `ADMIN` and `HR`. `DELETE /leaves/types/:id` deactivates 
   "allowHalfDay": true
 }
 ```
+
+## Months APIs
+
+`ADMIN` and `HR` can read months and close an ended month. Only `ADMIN` can reopen a closed month. The calendar month uses Asia/Kolkata.
+
+A previous month stays `OPEN` or `READY` until it is closed. `READY` means the month has ended and can be closed after blockers are cleared. Closing recalculates that month first. Close is refused when pending leave overlaps the month, a day is still `IN_PROGRESS`, a day is `MISSING_PUNCH`, or an active employee with punches or leave in the month has no overlapping shift. After close, punch, correction, leave write, and attendance calculate for that month return `409`. Reads stay allowed.
+
+| Method | Endpoint | Query or body | Who |
+|---|---|---|---|
+| GET | `/months` | Query optional: `year`, `status` (`OPEN`, `READY`, `CLOSED`) | ADMIN, HR |
+| GET | `/months/:month` | Path: `YYYY-MM` | ADMIN, HR |
+| POST | `/months/:month/close` | Body optional: `note` | ADMIN, HR |
+| POST | `/months/:month/reopen` | Body required: `reason` | ADMIN |
+
+```http
+GET /api/v1/months?year=2026
+GET /api/v1/months/2026-03
+```
+
+```json
+POST /api/v1/months/2026-03/close
+{ "note": "March attendance frozen" }
+```
+
+```json
+POST /api/v1/months/2026-03/reopen
+{ "reason": "Checkout correction needed" }
+```
+
+The current month and a future month cannot be closed. Reopen needs a reason of 5-500 characters. `GET /months/:month` returns blockers while the month is not closed.
 
 ## Validation errors
 
