@@ -38,6 +38,8 @@ function one(record) {
     workedMinutes: record.workedMinutes,
     lateMinutes: record.lateMinutes,
     earlyLeaveMinutes: record.earlyLeaveMinutes,
+    leaveRequestId: record.leaveRequestId,
+    leaveDayPart: record.leaveDayPart,
     employee: employee(record.employee),
     shift: record.shift || null,
     calculatedAt: record.calculatedAt,

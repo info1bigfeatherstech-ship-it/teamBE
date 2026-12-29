@@ -1,13 +1,439 @@
-/**
- * Leaves data access.
- * Prisma queries for this module belong here.
- */
+const { getRequiredPrisma } = require('../../../config/database');
+const { mapPrismaError } = require('../../../common/errors/prisma-error');
+const { ConflictError } = require('../../../common/errors/AppError');
+const { toDateOnly, formatDateOnly, todayInCompany } = require('../../shifts/utils/shift-time');
+const { countLeaveDays, halfDaysConflict } = require('../utils/leave-days');
+const attendanceModel = require('../../attendance/models/attendance.model');
+
+const employeeSelect = {
+  id: true,
+  employeeCode: true,
+  firstName: true,
+  lastName: true,
+  isActive: true,
+  reportingManagerId: true,
+  userId: true,
+  dateOfJoining: true,
+  department: { select: { id: true, name: true, code: true } },
+};
+
+const requestInclude = {
+  employee: { select: employeeSelect },
+  leaveType: { select: { id: true, name: true, code: true, isPaid: true, allowHalfDay: true, isActive: true } },
+  createdBy: { select: { id: true, email: true, firstName: true, lastName: true } },
+  decidedBy: { select: { id: true, email: true, firstName: true, lastName: true } },
+  cancelledBy: { select: { id: true, email: true, firstName: true, lastName: true } },
+};
+
+function amount(value) {
+  return Number(value);
+}
+
 class LeavesModel {
+  get db() {
+    return getRequiredPrisma();
+  }
+
   async getStatus(moduleName) {
-    return {
-      module: moduleName,
-      persistence: 'pending',
-    };
+    return { module: moduleName, persistence: 'ready' };
+  }
+
+  async lockEmployee(tx, employeeId) {
+    const [row] = await tx.$queryRaw`
+      SELECT id, is_active AS "isActive", date_of_joining AS "dateOfJoining",
+             reporting_manager_id AS "reportingManagerId", user_id AS "userId"
+      FROM employees WHERE id = ${employeeId}::uuid FOR UPDATE
+    `;
+    return row || null;
+  }
+
+  async findTypeById(id) {
+    try {
+      return await this.db.leaveType.findUnique({ where: { id } });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch leave type');
+    }
+  }
+
+  async findTypeByCode(code) {
+    try {
+      return await this.db.leaveType.findUnique({ where: { code } });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch leave type by code');
+    }
+  }
+
+  async findTypeByName(name) {
+    try {
+      return await this.db.leaveType.findFirst({
+        where: { name: { equals: name, mode: 'insensitive' } },
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch leave type by name');
+    }
+  }
+
+  async createType(data) {
+    try {
+      return await this.db.leaveType.create({ data });
+    } catch (error) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('Leave type name or code already exists');
+      }
+      throw mapPrismaError(error, 'Failed to create leave type');
+    }
+  }
+
+  async updateType(id, data) {
+    try {
+      return await this.db.leaveType.update({ where: { id }, data });
+    } catch (error) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('Leave type name or code already exists');
+      }
+      throw mapPrismaError(error, 'Failed to update leave type');
+    }
+  }
+
+  async findTypes({ where, skip, take, orderBy }) {
+    try {
+      const [items, total] = await this.db.$transaction([
+        this.db.leaveType.findMany({ where, skip, take, orderBy }),
+        this.db.leaveType.count({ where }),
+      ]);
+      return { items, total };
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to list leave types');
+    }
+  }
+
+  async findEmployee(where) {
+    try {
+      return await this.db.employee.findUnique({ where, select: employeeSelect });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch employee');
+    }
+  }
+
+  async findBalances(employeeId, year) {
+    try {
+      return await this.db.leaveBalance.findMany({
+        where: { employeeId, year },
+        include: { leaveType: { select: { id: true, name: true, code: true, isPaid: true, isActive: true } } },
+        orderBy: { leaveType: { code: 'asc' } },
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch leave balances');
+    }
+  }
+
+  async countTypeUsage(leaveTypeId) {
+    try {
+      const [requests, balances] = await this.db.$transaction([
+        this.db.leaveRequest.count({ where: { leaveTypeId } }),
+        this.db.leaveBalance.count({ where: { leaveTypeId } }),
+      ]);
+      return { requests, balances };
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to check leave type usage');
+    }
+  }
+
+  async countPendingRequests(leaveTypeId) {
+    try {
+      return await this.db.leaveRequest.count({ where: { leaveTypeId, status: 'PENDING' } });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to check pending leave requests');
+    }
+  }
+
+  async upsertBalance({ employeeId, leaveTypeId, year, allocated }) {
+    try {
+      return await this.db.$transaction(async (tx) => {
+        const locked = await this.lockEmployee(tx, employeeId);
+        if (!locked) {
+          return { status: 'employee_missing' };
+        }
+        const [existing] = await tx.$queryRaw`
+          SELECT id, used, pending FROM leave_balances
+          WHERE employee_id = ${employeeId}::uuid
+            AND leave_type_id = ${leaveTypeId}::uuid
+            AND year = ${year}
+          FOR UPDATE
+        `;
+        if (existing && amount(allocated) < amount(existing.used) + amount(existing.pending)) {
+          return { status: 'below_used' };
+        }
+        const balance = await tx.leaveBalance.upsert({
+          where: { employeeId_leaveTypeId_year: { employeeId, leaveTypeId, year } },
+          create: { employeeId, leaveTypeId, year, allocated },
+          update: { allocated },
+          include: { leaveType: { select: { id: true, name: true, code: true, isPaid: true, isActive: true } } },
+        });
+        return { status: 'ok', balance };
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to save leave balance');
+    }
+  }
+
+  async createRequest({ employee, leaveType, fromDate, toDate, dayPart, reason, actorId }) {
+    try {
+      return await this.db.$transaction(
+        async (tx) => {
+          const locked = await this.lockEmployee(tx, employee.id);
+          if (!locked) {
+            return { status: 'employee_missing' };
+          }
+          if (!locked.isActive) {
+            return { status: 'employee_inactive' };
+          }
+          if (fromDate < formatDateOnly(locked.dateOfJoining)) {
+            return { status: 'before_joining' };
+          }
+
+          const assignments = await tx.employeeShiftAssignment.findMany({
+            where: {
+              employeeId: employee.id,
+              effectiveFrom: { lte: toDateOnly(toDate) },
+              OR: [{ effectiveTo: null }, { effectiveTo: { gte: toDateOnly(fromDate) } }],
+            },
+            include: { shift: true },
+          });
+          const counted = countLeaveDays({ from: fromDate, to: toDate, dayPart, assignments });
+          if (counted.status !== 'ok') {
+            return counted;
+          }
+          if (fromDate.slice(0, 4) !== toDate.slice(0, 4)) {
+            return { status: 'cross_year' };
+          }
+
+          const overlapping = await tx.leaveRequest.findMany({
+            where: {
+              employeeId: employee.id,
+              status: { in: ['PENDING', 'APPROVED'] },
+              fromDate: { lte: toDateOnly(toDate) },
+              toDate: { gte: toDateOnly(fromDate) },
+            },
+            select: { fromDate: true, toDate: true, dayPart: true },
+          });
+          const clash = overlapping.some((row) =>
+            halfDaysConflict(
+              { fromDate, toDate, dayPart },
+              {
+                fromDate: formatDateOnly(row.fromDate),
+                toDate: formatDateOnly(row.toDate),
+                dayPart: row.dayPart,
+              }
+            )
+          );
+          if (clash) {
+            return { status: 'overlap' };
+          }
+
+          if (leaveType.isPaid) {
+            for (const [year, days] of Object.entries(counted.byYear)) {
+              const [balance] = await tx.$queryRaw`
+                SELECT id, allocated, used, pending FROM leave_balances
+                WHERE employee_id = ${employee.id}::uuid
+                  AND leave_type_id = ${leaveType.id}::uuid
+                  AND year = ${Number(year)}
+                FOR UPDATE
+              `;
+              const available = balance
+                ? amount(balance.allocated) - amount(balance.used) - amount(balance.pending)
+                : 0;
+              if (available < days) {
+                return { status: 'insufficient_balance', year: Number(year), available };
+              }
+              await tx.leaveBalance.update({
+                where: { id: balance.id },
+                data: { pending: amount(balance.pending) + days },
+              });
+            }
+          }
+
+          const request = await tx.leaveRequest.create({
+            data: {
+              employeeId: employee.id,
+              leaveTypeId: leaveType.id,
+              fromDate: toDateOnly(fromDate),
+              toDate: toDateOnly(toDate),
+              dayPart,
+              days: counted.days,
+              reason,
+              createdByUserId: actorId,
+            },
+            include: requestInclude,
+          });
+          return { status: 'ok', request };
+        },
+        { timeout: 15000 }
+      );
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to create leave request');
+    }
+  }
+
+  async decideRequest({ id, approve, note, actorId }) {
+    try {
+      return await this.db.$transaction(
+        async (tx) => {
+          const current = await tx.leaveRequest.findUnique({
+            where: { id },
+            include: { leaveType: true, employee: { select: employeeSelect } },
+          });
+          if (!current) {
+            return { status: 'missing' };
+          }
+          await this.lockEmployee(tx, current.employeeId);
+          const [locked] = await tx.$queryRaw`
+            SELECT id, status FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE
+          `;
+          if (!locked || locked.status !== 'PENDING') {
+            return { status: 'not_pending' };
+          }
+
+          const days = amount(current.days);
+          const year = Number(formatDateOnly(current.fromDate).slice(0, 4));
+          if (current.leaveType.isPaid) {
+            const [balance] = await tx.$queryRaw`
+              SELECT id, used, pending FROM leave_balances
+              WHERE employee_id = ${current.employeeId}::uuid
+                AND leave_type_id = ${current.leaveTypeId}::uuid
+                AND year = ${year}
+              FOR UPDATE
+            `;
+            if (!balance || amount(balance.pending) < days) {
+              return { status: 'balance_mismatch' };
+            }
+            await tx.leaveBalance.update({
+              where: { id: balance.id },
+              data: approve
+                ? { pending: amount(balance.pending) - days, used: amount(balance.used) + days }
+                : { pending: amount(balance.pending) - days },
+            });
+          }
+
+          const request = await tx.leaveRequest.update({
+            where: { id },
+            data: {
+              status: approve ? 'APPROVED' : 'REJECTED',
+              decisionNote: note || null,
+              decidedByUserId: actorId,
+              decidedAt: new Date(),
+            },
+            include: requestInclude,
+          });
+
+          if (approve) {
+            await this.recalculateLeaveDays(tx, current);
+          }
+          return { status: 'ok', request };
+        },
+        { timeout: 15000 }
+      );
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to decide leave request');
+    }
+  }
+
+  async cancelRequest({ id, actorId }) {
+    try {
+      return await this.db.$transaction(
+        async (tx) => {
+          const current = await tx.leaveRequest.findUnique({
+            where: { id },
+            include: { leaveType: true },
+          });
+          if (!current) {
+            return { status: 'missing' };
+          }
+          await this.lockEmployee(tx, current.employeeId);
+          const [locked] = await tx.$queryRaw`
+            SELECT id, status FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE
+          `;
+          if (!locked || !['PENDING', 'APPROVED'].includes(locked.status)) {
+            return { status: 'not_cancellable' };
+          }
+
+          const days = amount(current.days);
+          const year = Number(formatDateOnly(current.fromDate).slice(0, 4));
+          if (current.leaveType.isPaid) {
+            const [balance] = await tx.$queryRaw`
+              SELECT id, used, pending FROM leave_balances
+              WHERE employee_id = ${current.employeeId}::uuid
+                AND leave_type_id = ${current.leaveTypeId}::uuid
+                AND year = ${year}
+              FOR UPDATE
+            `;
+            if (!balance) {
+              return { status: 'balance_mismatch' };
+            }
+            const field = locked.status === 'PENDING' ? 'pending' : 'used';
+            if (amount(balance[field]) < days) {
+              return { status: 'balance_mismatch' };
+            }
+            await tx.leaveBalance.update({
+              where: { id: balance.id },
+              data: { [field]: amount(balance[field]) - days },
+            });
+          }
+
+          const request = await tx.leaveRequest.update({
+            where: { id },
+            data: {
+              status: 'CANCELLED',
+              cancelledByUserId: actorId,
+              cancelledAt: new Date(),
+            },
+            include: requestInclude,
+          });
+
+          if (locked.status === 'APPROVED') {
+            await this.recalculateLeaveDays(tx, current);
+          }
+          return { status: 'ok', request, previousStatus: locked.status };
+        },
+        { timeout: 15000 }
+      );
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to cancel leave request');
+    }
+  }
+
+  async recalculateLeaveDays(tx, request) {
+    const today = todayInCompany();
+    const from = formatDateOnly(request.fromDate);
+    const to = formatDateOnly(request.toDate);
+    if (from > today) {
+      return;
+    }
+    const employee = await tx.employee.findUnique({
+      where: { id: request.employeeId },
+      select: { id: true, isActive: true, dateOfJoining: true },
+    });
+    await attendanceModel.recalculateInTransaction(tx, employee, from, to < today ? to : today);
+  }
+
+  async findRequestById(id) {
+    try {
+      return await this.db.leaveRequest.findUnique({ where: { id }, include: requestInclude });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch leave request');
+    }
+  }
+
+  async findRequests({ where, skip, take, orderBy }) {
+    try {
+      const [items, total] = await this.db.$transaction([
+        this.db.leaveRequest.findMany({ where, skip, take, orderBy, include: requestInclude }),
+        this.db.leaveRequest.count({ where }),
+      ]);
+      return { items, total };
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to list leave requests');
+    }
   }
 }
 

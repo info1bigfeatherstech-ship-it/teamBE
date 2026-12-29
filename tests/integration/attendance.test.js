@@ -153,6 +153,32 @@ describe('Attendance calculation rules', () => {
     assert.equal(offRunning.checkOutAt, null);
   });
 
+  it('marks approved full-day and half-day leave when there is no punch', () => {
+    const full = calculateAttendanceDay({
+      date: '2026-04-02',
+      shift: dayShift,
+      punches: [],
+      leave: { id: 'leave-1', dayPart: 'FULL' },
+      now: new Date('2026-04-10T00:00:00+05:30'),
+      policy,
+    });
+    assert.equal(full.status, 'LEAVE');
+    assert.equal(full.leaveRequestId, 'leave-1');
+    assert.equal(full.leaveDayPart, 'FULL');
+    assert.equal(full.earlyLeaveMinutes, 0);
+
+    const half = calculateAttendanceDay({
+      date: '2026-04-02',
+      shift: dayShift,
+      punches: [],
+      leave: { id: 'leave-2', dayPart: 'FIRST_HALF' },
+      now: new Date('2026-04-10T00:00:00+05:30'),
+      policy,
+    });
+    assert.equal(half.status, 'HALF_DAY');
+    assert.equal(half.leaveDayPart, 'FIRST_HALF');
+  });
+
   it('records weekly off work without late or early leave', () => {
     const off = calc(['2026-04-05T11:00:00', '2026-04-05T15:00:00'], { date: '2026-04-05' });
     assert.equal(off.status, 'WEEKLY_OFF');

@@ -54,6 +54,7 @@ function emptySummary(employee) {
     presentDays: 0,
     lateDays: 0,
     weeklyOffWorkedDays: 0,
+    leaveDays: 0,
     workedMinutes: 0,
     lateMinutes: 0,
     earlyLeaveMinutes: 0,
@@ -88,6 +89,7 @@ function buildSummaries({ employees, groups, lateDays, weeklyOffWorked }) {
     ...summary,
     presentDays:
       summary.counts[ATTENDANCE_STATUS.PRESENT] + summary.counts[ATTENDANCE_STATUS.HALF_DAY] * 0.5,
+    leaveDays: summary.counts[ATTENDANCE_STATUS.LEAVE],
   }));
 }
 

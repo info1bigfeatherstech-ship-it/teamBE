@@ -273,6 +273,33 @@ A punch is never edited or deleted. Adding a missing punch creates a `MANUAL` pu
 | GET | `/corrections/me` | Own corrections |
 | GET | `/corrections/me/:id` | Own correction by id |
 
+## Leaves APIs
+
+Any login can read leave types. `ADMIN` and `HR` manage types, balances, and requests. `MANAGER` can read requests and approve or reject direct reports. Any login linked to an employee can apply, view, and cancel its own pending leave.
+
+Seeded types are `CL`, `SL`, `EL` (paid) and `LWP` (unpaid). A paid request holds yearly balance as `pending`. Approval moves it to `used` and recalculates attendance up to today. Weekly offs are not charged. A request cannot cross a calendar year, overlap another pending or approved request, or start before joining. Half-day leave is one working day. `FIRST_HALF` and `SECOND_HALF` can share a date. Pending leave does not change attendance. Approved full-day leave with no punches becomes `LEAVE`. Approved half-day leave with no punches becomes `HALF_DAY`.
+
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/leaves/types` | List leave types |
+| POST | `/leaves/types` | Create a leave type |
+| GET | `/leaves/types/:id` | Get a leave type |
+| PATCH | `/leaves/types/:id` | Update a leave type |
+| DELETE | `/leaves/types/:id` | Deactivate a leave type |
+| GET | `/leaves/balances` | Yearly balances (`employeeId`, `year`) |
+| PUT | `/leaves/balances` | Set allocated days (`employeeId`, `leaveTypeId`, `year`, `allocated`) |
+| GET | `/leaves/me/balances` | Own yearly balances (`year`) |
+| POST | `/leaves` | Apply leave for an employee |
+| POST | `/leaves/me` | Apply own leave |
+| GET | `/leaves` | List requests (`employeeId`, `departmentId`, `leaveTypeId`, `status`, `from`, `to`) |
+| GET | `/leaves/:id` | Get one request |
+| POST | `/leaves/:id/approve` | Approve a pending request |
+| POST | `/leaves/:id/reject` | Reject a pending request (`note` required) |
+| POST | `/leaves/:id/cancel` | Cancel a pending or approved request |
+| GET | `/leaves/me` | Own requests |
+| GET | `/leaves/me/:id` | Own request by id |
+| POST | `/leaves/me/:id/cancel` | Cancel own pending request |
+
 ## Validation errors
 
 Invalid input returns `422`. `fieldErrors` keys match the input names; errors about the whole request go to `formErrors`.

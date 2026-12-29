@@ -1,6 +1,6 @@
 # Team Centro API for Frontend
 
-Frontend handoff for Designations, Employees, Shifts, Punches, and Attendance.
+Frontend handoff for Designations, Employees, Shifts, Punches, Attendance, Corrections, and Leaves.
 
 Base URL: `http://localhost:4001/api/v1`
 
@@ -32,6 +32,9 @@ CORS currently allows `http://localhost:5173`. Another frontend origin must be a
 | Shift assignment | Which shift an employee follows from a date | `EMP-001` on General from 2026-04-01 |
 | Punch | One office check-in or check-out event | `EMP-001` at 09:32 |
 | Attendance | Calculated result for one employee on one day | `PRESENT`, 15 minutes late |
+| Leave type | Company leave policy | `CL` paid, `LWP` unpaid |
+| Leave balance | Yearly entitlement for one paid type | 12 allocated, 1 pending, 11 available |
+| Leave request | One application from a date to a date | `PENDING`, then `APPROVED` |
 
 `POST /users` creates a standalone login for someone who is not an employee. It does not accept a department or designation, and it returns `409` when the email belongs to an employee.
 
@@ -45,12 +48,18 @@ An employee can exist without a login. Create an employee's login with the emplo
 | Create, update, deactivate them | Yes | Yes | No | No |
 | Read shifts, punches, attendance, corrections | Yes | Yes | Yes | No |
 | Manage shifts, record punches, calculate attendance, correct punches | Yes | Yes | No | No |
+| Read leave types | Yes | Yes | Yes | Yes |
+| Manage leave types, balances, and requests for others | Yes | Yes | No | No |
+| Read leave requests and balances | Yes | Yes | Yes | No |
+| Approve or reject a direct report's leave | Yes | Yes | Yes | No |
+| Approve or reject own leave | No | No | No | No |
 | Give an employee login the `EMPLOYEE` or `MANAGER` role | Yes | Yes | No | No |
 | Give an employee login `ADMIN`, `HR`, or a custom role | Yes | No | No | No |
 | Link an existing user to an employee | Yes | No | No | No |
 | Manage `/users` | Yes | No | No | No |
 | Read own attendance with `/attendance/me` | Yes | Yes | Yes | Yes |
 | Read own corrections with `/corrections/me` | Yes | Yes | Yes | Yes |
+| Apply, view, and cancel own pending leave with `/leaves/me` | Yes | Yes | Yes | Yes |
 
 `MANAGER` and `EMPLOYEE` receive `403` on write calls. Missing or expired login receives `401`.
 
@@ -120,7 +129,8 @@ If a call returns `403` with `code: "PASSWORD_CHANGE_REQUIRED"`, open the change
 7. Punch screen: view punches. Until machines are connected, ADMIN or HR can record test punches.
 8. Attendance screen: view daily attendance and the monthly summary.
 9. Correction screen: ADMIN or HR adds a missing punch, ignores a wrong punch, or restores an ignored punch. Reason is required.
-10. Employee self-service: show `/attendance/me`, `/attendance/me/summary`, and `/corrections/me`.
+10. Employee self-service: show `/attendance/me`, `/attendance/me/summary`, `/corrections/me`, `/leaves/me`, and `/leaves/me/balances`.
+11. Leave screen: allocate yearly paid balances, then approve or reject pending requests. Approved leave updates attendance.
 
 Dropdown calls:
 
@@ -131,6 +141,7 @@ Dropdown calls:
 | Role, for ADMIN and HR | `GET /roles?isActive=true&pageSize=100` |
 | Reporting manager | `GET /employees?isActive=true&pageSize=100` |
 | Shift | `GET /shifts?isActive=true&pageSize=100` |
+| Leave type | `GET /leaves/types?isActive=true&pageSize=100` |
 | User to link, for ADMIN | `GET /users?linked=false&isActive=true&search=<employee-email>` |
 
 `GET /roles` returns every role to ADMIN and only `EMPLOYEE` and `MANAGER` to HR. For HR, `GET /roles/:id` returns `404` for any other role. Only ADMIN can call `/users` and `/roles` write APIs. Creating an employee login does not use `/users`; it uses the employee API.
@@ -730,6 +741,8 @@ One record exists per employee per day. Attendance updates when a punch is recor
 | `ABSENT` | No punch, or worked less than 40% |
 | `MISSING_PUNCH` | Only one punch |
 | `WEEKLY_OFF` | Weekly off day. Work done on that day is still stored |
+| `LEAVE` | Approved full-day leave and no punch that day |
+| `HALF_DAY` | Also used when approved half-day leave has no punch |
 
 ### Calculate
 
@@ -807,6 +820,8 @@ The range can be at most 93 days. `meta` also returns the `from` and `to` that w
   "workedMinutes": 465,
   "lateMinutes": 15,
   "earlyLeaveMinutes": 0,
+  "leaveRequestId": null,
+  "leaveDayPart": null,
   "employee": {
     "id": "employee-uuid",
     "employeeCode": "EMP-001",
@@ -921,7 +936,8 @@ Only employees with attendance records in the range are listed.
     "ABSENT": 1,
     "WEEKLY_OFF": 4,
     "MISSING_PUNCH": 1,
-    "IN_PROGRESS": 1
+    "IN_PROGRESS": 1,
+    "LEAVE": 1
   },
   "totalDays": 28,
   "finalizedDays": 27,
@@ -929,13 +945,14 @@ Only employees with attendance records in the range are listed.
   "presentDays": 20.5,
   "lateDays": 3,
   "weeklyOffWorkedDays": 0,
+  "leaveDays": 1,
   "workedMinutes": 9800,
   "lateMinutes": 45,
   "earlyLeaveMinutes": 240
 }
 ```
 
-`employee` has the same fields as in the attendance object. `presentDays` counts each `HALF_DAY` as 0.5.
+`employee` has the same fields as in the attendance object. `presentDays` counts each `HALF_DAY` as 0.5. `leaveDays` counts `LEAVE` days. `leaveRequestId` and `leaveDayPart` are set when an approved leave covers that date.
 
 `counts` and `totalDays` include every day. `workedMinutes`, `lateMinutes`, `earlyLeaveMinutes`, `lateDays`, and `weeklyOffWorkedDays` include only finalized days. `pendingDays` is the number of days still running.
 
@@ -1076,6 +1093,233 @@ Any logged-in user linked to an employee can call these.
 
 `/corrections/me/:id` returns `404` for another employee's correction. Both return `404` when the login is not linked to an employee.
 
+## Leaves
+
+Leave types `CL`, `SL`, and `EL` are paid. `LWP` is unpaid. Paid leave uses a yearly balance. `available = allocated - used - pending`.
+
+A pending request holds `pending` days. It does not change attendance. Approval moves those days to `used` and recalculates attendance up to today. Rejection or cancellation of a pending request releases `pending`. Cancellation of an approved request returns `used` and recalculates attendance again.
+
+Weekly offs inside the range are not charged. Every date in the range still needs a shift. A request can cover at most 31 calendar days and cannot cross a calendar year. Half-day leave is allowed only on one working day. `FIRST_HALF` and `SECOND_HALF` can both exist on the same date. A full-day request overlaps either half.
+
+Nobody can approve or reject their own request. A manager can decide only a direct report. An employee can cancel only their own pending request. `ADMIN` and `HR` can cancel pending or approved leave.
+
+### Leave types
+
+Any login can list and read types.
+
+`GET /leaves/types`
+
+| Query | Rule | Default |
+|---|---|---|
+| `page` | 1 or more | 1 |
+| `pageSize` | 1-100 | 20 |
+| `search` | Name or code | All |
+| `isActive` | `true` or `false` | All |
+| `sortBy` | `name`, `code`, `createdAt`, `updatedAt` | `name` |
+| `sortOrder` | `asc` or `desc` | `asc` |
+
+```json
+{
+  "id": "leave-type-uuid",
+  "name": "Casual Leave",
+  "code": "CL",
+  "description": "Short personal leave",
+  "isPaid": true,
+  "allowHalfDay": true,
+  "isActive": true,
+  "createdAt": "2026-12-29T08:00:00.000Z",
+  "updatedAt": "2026-12-29T08:00:00.000Z"
+}
+```
+
+`POST /leaves/types` is `ADMIN` and `HR` only.
+
+```json
+{
+  "name": "Compensatory Off",
+  "code": "CO",
+  "description": "Off against extra work",
+  "isPaid": true,
+  "allowHalfDay": false
+}
+```
+
+`name` is 2-80 characters. `code` is 2-50 characters, starts with a letter, and uses `A-Z`, `0-9`, and `_`. Duplicate name or code returns `409`.
+
+`PATCH /leaves/types/:id` accepts the same fields plus `isActive: true` to reactivate. Use `DELETE /leaves/types/:id` to deactivate. `isPaid` and `allowHalfDay` cannot change after the type has a balance or request. A type with pending requests cannot be deactivated.
+
+### Balances
+
+`GET /leaves/balances?employeeId=<id>&year=2026`
+
+`ADMIN`, `HR`, and `MANAGER` can read any employee. The employee reads own balances from `GET /leaves/me/balances?year=2026`.
+
+```json
+{
+  "employee": {
+    "id": "employee-uuid",
+    "employeeCode": "EMP-001",
+    "firstName": "Rahul",
+    "lastName": "Sharma",
+    "fullName": "Rahul Sharma",
+    "isActive": true,
+    "department": { "id": "uuid", "name": "Sales", "code": "SALES" }
+  },
+  "year": 2026,
+  "balances": [
+    {
+      "id": "balance-uuid",
+      "year": 2026,
+      "allocated": 12,
+      "used": 1,
+      "pending": 0.5,
+      "available": 10.5,
+      "leaveType": { "id": "uuid", "name": "Casual Leave", "code": "CL", "isPaid": true, "isActive": true }
+    }
+  ]
+}
+```
+
+An employee with no allocation for that year returns `balances: []`.
+
+`PUT /leaves/balances` is `ADMIN` and `HR` only.
+
+```json
+{
+  "employeeId": "employee-uuid",
+  "leaveTypeId": "leave-type-uuid",
+  "year": 2026,
+  "allocated": 12
+}
+```
+
+`allocated` is 0-366 in half-day steps. It cannot be lower than `used + pending`. Unpaid types and inactive types return `409`.
+
+### Apply leave
+
+Employee:
+
+`POST /leaves/me`
+
+```json
+{
+  "leaveTypeId": "leave-type-uuid",
+  "from": "2026-12-30",
+  "to": "2026-12-31",
+  "dayPart": "FULL",
+  "reason": "Family function at home"
+}
+```
+
+`ADMIN` or `HR` applying for someone else uses `POST /leaves` with the same fields plus `employeeId`.
+
+| Field | Required | Rule |
+|---|---|---|
+| `leaveTypeId` | Yes | Active leave type |
+| `from` | Yes | `YYYY-MM-DD`, on or after joining |
+| `to` | Yes | Same year as `from`, at most 31 calendar days |
+| `dayPart` | No | `FULL`, `FIRST_HALF`, or `SECOND_HALF`. Default `FULL` |
+| `reason` | Yes | 5-500 characters |
+
+```json
+{
+  "id": "leave-request-uuid",
+  "employeeId": "employee-uuid",
+  "leaveTypeId": "leave-type-uuid",
+  "from": "2026-12-30",
+  "to": "2026-12-31",
+  "dayPart": "FULL",
+  "days": 2,
+  "reason": "Family function at home",
+  "status": "PENDING",
+  "decisionNote": null,
+  "decidedAt": null,
+  "cancelledAt": null,
+  "employee": {
+    "id": "employee-uuid",
+    "employeeCode": "EMP-001",
+    "firstName": "Rahul",
+    "lastName": "Sharma",
+    "fullName": "Rahul Sharma",
+    "isActive": true,
+    "department": { "id": "uuid", "name": "Sales", "code": "SALES" }
+  },
+  "leaveType": {
+    "id": "leave-type-uuid",
+    "name": "Casual Leave",
+    "code": "CL",
+    "isPaid": true,
+    "allowHalfDay": true,
+    "isActive": true
+  },
+  "createdBy": {
+    "id": "user-uuid",
+    "email": "rahul@teamcentro.local",
+    "firstName": "Rahul",
+    "lastName": "Sharma",
+    "fullName": "Rahul Sharma"
+  },
+  "decidedBy": null,
+  "cancelledBy": null,
+  "createdAt": "2026-12-29T08:10:00.000Z",
+  "updatedAt": "2026-12-29T08:10:00.000Z"
+}
+```
+
+`days` is the charged working days. Weekly offs in the range are not counted.
+
+### List and decide
+
+`GET /leaves`
+
+| Query | Rule | Default |
+|---|---|---|
+| `page` | 1 or more | 1 |
+| `pageSize` | 1-100 | 20 |
+| `employeeId` | UUID | All |
+| `departmentId` | UUID | All |
+| `leaveTypeId` | UUID | All |
+| `status` | `PENDING`, `APPROVED`, `REJECTED`, `CANCELLED` | All |
+| `from`, `to` | Requests that overlap this range | All |
+| `sortBy` | `fromDate`, `toDate`, `createdAt`, `status`, `days` | `createdAt` |
+| `sortOrder` | `asc` or `desc` | `desc` |
+
+`GET /leaves/:id` returns one request. `ADMIN`, `HR`, and `MANAGER` can call these.
+
+`POST /leaves/:id/approve`
+
+```json
+{ "note": "Team coverage is arranged" }
+```
+
+`note` is optional, 5-500 characters when sent.
+
+`POST /leaves/:id/reject`
+
+```json
+{ "note": "Need coverage that day" }
+```
+
+`note` is required.
+
+`POST /leaves/:id/cancel` has no body. Only `ADMIN` and `HR` can cancel through this URL. Approved leave can be cancelled only here.
+
+### Own leave
+
+Any logged-in user linked to an employee can call these.
+
+| Method | URL | Query or body |
+|---|---|---|
+| GET | `/leaves/me` | Same as the list, without `employeeId` and `departmentId` |
+| GET | `/leaves/me/:id` | None |
+| POST | `/leaves/me` | Apply own leave |
+| POST | `/leaves/me/:id/cancel` | Cancel own pending request |
+| GET | `/leaves/me/balances` | `year` |
+
+`/leaves/me/:id` returns `404` for another employee's request. These return `404` when the login is not linked to an employee.
+
+After approval, `GET /attendance` for a past or current date shows `LEAVE` or `HALF_DAY` when there is no punch. A future approved date is calculated when that day arrives.
+
 ## Checks the form should handle
 
 | Action | Result |
@@ -1105,6 +1349,10 @@ Any logged-in user linked to an employee can call these.
 | Correction without a reason, or with a punch time that has no timezone | `422` |
 | Future punch, duplicate corrected punch, ignore an ignored punch, or restore a punch that is not ignored | `409` |
 | MANAGER or EMPLOYEE tries to create a correction | `403` |
+| Leave without a reason, invalid dates, or allocated days that are not half-day steps | `422` |
+| Overlapping leave, insufficient balance, no shift, weekly-off-only range, joining date, year change, or inactive employee | `409` |
+| Decide own leave, manager decides someone else's report, or employee cancels approved leave | `403` |
+| Approve or reject a request that is not pending | `409` |
 
 ## Suggested screens
 
@@ -1120,3 +1368,5 @@ Any logged-in user linked to an employee can call these.
 10. Monthly attendance summary.
 11. Correction actions on a punch or attendance day: add missing punch, ignore, restore. Show the reason and before/after status.
 12. My attendance page for employees, with their correction history.
+13. Leave type and yearly balance screens for ADMIN and HR.
+14. Leave request list with approve, reject, and cancel. Employee apply-leave form and own request list.

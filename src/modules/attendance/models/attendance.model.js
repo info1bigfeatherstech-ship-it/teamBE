@@ -76,6 +76,22 @@ class AttendanceModel {
       punchesByDate.get(key).push(punch);
     }
 
+    const approvedLeaves = await tx.leaveRequest.findMany({
+      where: {
+        employeeId: employee.id,
+        status: 'APPROVED',
+        fromDate: { lte: range.lte },
+        toDate: { gte: range.gte },
+      },
+      select: { id: true, fromDate: true, toDate: true, dayPart: true },
+    });
+    const leaveOn = (date) =>
+      approvedLeaves.find((leave) => {
+        const from = formatDateOnly(leave.fromDate);
+        const to = formatDateOnly(leave.toDate);
+        return from <= date && to >= date;
+      }) || null;
+
     const existingRows = await tx.attendanceDay.findMany({
       where: { employeeId: employee.id, date: range },
       select: { id: true, date: true, isFinalized: true },
@@ -106,7 +122,13 @@ class AttendanceModel {
         }
       }
 
-      const result = calculateAttendanceDay({ date, shift: assignment.shift, punches: dayPunches, now });
+      const result = calculateAttendanceDay({
+        date,
+        shift: assignment.shift,
+        punches: dayPunches,
+        leave: leaveOn(date),
+        now,
+      });
       if (!result) {
         await dropOpenDay(date);
         continue;

@@ -4,6 +4,13 @@ const bcrypt = require('bcrypt');
 const { PrismaPg } = require('@prisma/adapter-pg');
 const { PrismaClient } = require('../../src/generated/prisma');
 
+const LEAVE_TYPES = [
+  { name: 'Casual Leave', code: 'CL', description: 'Short personal leave', isPaid: true, allowHalfDay: true },
+  { name: 'Sick Leave', code: 'SL', description: 'Leave for illness', isPaid: true, allowHalfDay: true },
+  { name: 'Earned Leave', code: 'EL', description: 'Planned earned leave', isPaid: true, allowHalfDay: true },
+  { name: 'Leave Without Pay', code: 'LWP', description: 'Unpaid leave', isPaid: false, allowHalfDay: true },
+];
+
 const SYSTEM_ROLES = [
   {
     name: 'Administrator',
@@ -84,7 +91,22 @@ async function main() {
       },
     });
 
+    for (const leaveType of LEAVE_TYPES) {
+      await prisma.leaveType.upsert({
+        where: { code: leaveType.code },
+        update: {
+          name: leaveType.name,
+          description: leaveType.description,
+          isPaid: leaveType.isPaid,
+          allowHalfDay: leaveType.allowHalfDay,
+          isActive: true,
+        },
+        create: leaveType,
+      });
+    }
+
     console.log(`Seeded ${SYSTEM_ROLES.length} system roles`);
+    console.log(`Seeded ${LEAVE_TYPES.length} leave types`);
     console.log(`Seeded admin user ${adminEmail}`);
   } finally {
     await prisma.$disconnect();
