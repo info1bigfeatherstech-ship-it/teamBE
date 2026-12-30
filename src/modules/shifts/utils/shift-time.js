@@ -1,4 +1,4 @@
-const { COMPANY_TIME_ZONE } = require('../constants/shifts.constants');
+const { getCompanyTimeZone, officeDateInTimeZone } = require('../../../common/utils/timezone');
 
 function toMinutes(time) {
   const [hours, minutes] = time.split(':').map(Number);
@@ -60,14 +60,9 @@ function addDays(dateOnly, days) {
   return formatDateOnly(date);
 }
 
-/** Calendar date in the office timezone, as YYYY-MM-DD. */
+/** Calendar date in the company timezone, as YYYY-MM-DD. */
 function todayInCompany(now = new Date()) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: COMPANY_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(now);
+  return officeDateInTimeZone(now, getCompanyTimeZone());
 }
 
 function weekdayOf(dateOnly) {

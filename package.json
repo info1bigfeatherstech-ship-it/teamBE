@@ -15,7 +15,7 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "prisma db seed",
     "prisma:studio": "prisma studio",
-    "test": "node --test --test-concurrency=1 tests/integration/auth.test.js tests/integration/sessions.test.js tests/integration/companies.test.js tests/integration/isolation.test.js tests/integration/users.test.js tests/integration/roles.test.js tests/integration/departments.test.js tests/integration/designations.test.js tests/integration/employees.test.js tests/integration/shifts.test.js tests/integration/punches.test.js tests/integration/attendance.test.js tests/integration/corrections.test.js tests/integration/leaves.test.js tests/integration/months.test.js"
+    "test": "node --test --test-concurrency=1 tests/integration/auth.test.js tests/integration/sessions.test.js tests/integration/companies.test.js tests/integration/isolation.test.js tests/integration/settings.test.js tests/integration/users.test.js tests/integration/roles.test.js tests/integration/departments.test.js tests/integration/designations.test.js tests/integration/employees.test.js tests/integration/shifts.test.js tests/integration/punches.test.js tests/integration/attendance.test.js tests/integration/corrections.test.js tests/integration/leaves.test.js tests/integration/months.test.js"
   },
   "keywords": [
     "team-centro",

@@ -7,6 +7,7 @@ const { getPagination, getPaginationMeta } = require('../../../common/utils/pagi
 const logger = require('../../../config/logger');
 const { findClosedMonths } = require('../../months/utils/month-lock');
 const { getCompanyId } = require('../../../common/tenant/context');
+const settingsService = require('../../settings/services/settings.service');
 
 const {
   ATTENDANCE_STATUS,
@@ -63,7 +64,7 @@ function emptySummary(employee) {
   };
 }
 
-function buildSummaries({ employees, groups, lateDays, weeklyOffWorked }) {
+function buildSummaries({ employees, groups, lateDays, weeklyOffWorked }, shortDayCredit = 0.75) {
   const byEmployee = new Map(employees.map((employee) => [employee.id, emptySummary(employee)]));
 
   for (const group of groups) {
@@ -90,7 +91,9 @@ function buildSummaries({ employees, groups, lateDays, weeklyOffWorked }) {
   return [...byEmployee.values()].map((summary) => ({
     ...summary,
     presentDays:
-      summary.counts[ATTENDANCE_STATUS.PRESENT] + summary.counts[ATTENDANCE_STATUS.HALF_DAY] * 0.5,
+      summary.counts[ATTENDANCE_STATUS.PRESENT] +
+      summary.counts[ATTENDANCE_STATUS.HALF_DAY] * 0.5 +
+      summary.counts[ATTENDANCE_STATUS.SHORT_DAY] * shortDayCredit,
     leaveDays: summary.counts[ATTENDANCE_STATUS.LEAVE],
   }));
 }
@@ -240,9 +243,10 @@ class AttendanceService {
       }
     }
     const { record, punches } = detail;
+    const policy = await settingsService.getAttendancePolicy(record.companyId || getCompanyId());
     return {
       ...record,
-      punchTimeline: buildPunchTimeline(punches, { isFinalized: record.isFinalized }),
+      punchTimeline: buildPunchTimeline(punches, { isFinalized: record.isFinalized, policy }),
     };
   }
 
@@ -302,8 +306,9 @@ class AttendanceService {
       take: pagination.take,
     });
 
+    const policy = await settingsService.getAttendancePolicy(getCompanyId());
     return {
-      items: buildSummaries(result),
+      items: buildSummaries(result, policy.shortDayCredit),
       meta: {
         ...getPaginationMeta({ page: pagination.page, pageSize: pagination.pageSize, total: result.total }),
         ...range,
@@ -339,7 +344,8 @@ class AttendanceService {
       skip: 0,
       take: 1,
     });
-    const [summary] = buildSummaries(result);
+    const policy = await settingsService.getAttendancePolicy(getCompanyId());
+    const [summary] = buildSummaries(result, policy.shortDayCredit);
     return { ...range, ...(summary || emptySummary(employee)) };
   }
 }

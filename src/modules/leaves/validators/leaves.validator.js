@@ -47,6 +47,8 @@ const createTypeSchema = z.object({
     description: z.string().trim().max(255).nullable().optional(),
     isPaid: z.boolean().optional(),
     allowHalfDay: z.boolean().optional(),
+    allowShortLeave: z.boolean().optional(),
+    allowHourlyLeave: z.boolean().optional(),
   }),
   params: z.object({}).optional(),
   query: z.object({}).optional(),
@@ -60,6 +62,8 @@ const updateTypeSchema = z.object({
       description: z.string().trim().max(255).nullable().optional(),
       isPaid: z.boolean().optional(),
       allowHalfDay: z.boolean().optional(),
+      allowShortLeave: z.boolean().optional(),
+      allowHourlyLeave: z.boolean().optional(),
       isActive: z.boolean().optional(),
     })
     .refine((body) => Object.keys(body).length > 0, { message: 'At least one field is required to update a leave type' }),
@@ -110,7 +114,11 @@ const setBalanceSchema = z.object({
     employeeId: uuid('Employee id'),
     leaveTypeId: uuid('Leave type id'),
     year: yearSchema,
-    allocated: z.coerce.number().min(0).max(366).refine((value) => Number.isInteger(value * 2), 'Allocated days must be in half-day steps'),
+    allocated: z.coerce
+      .number()
+      .min(0)
+      .max(366)
+      .refine((value) => Number.isInteger(value * 4), 'Allocated days must be in 0.25-day steps'),
   }),
   params: z.object({}).optional(),
   query: z.object({}).optional(),
@@ -120,21 +128,41 @@ const requestBody = {
   leaveTypeId: uuid('Leave type id'),
   from: dateSchema('from'),
   to: dateSchema('to'),
-  dayPart: z.enum(LEAVE_DAY_PARTS, 'dayPart must be FULL, FIRST_HALF, or SECOND_HALF').optional(),
+  dayPart: z.enum(LEAVE_DAY_PARTS, 'dayPart must be FULL, FIRST_HALF, SECOND_HALF, SHORT, or HOURLY').optional(),
+  hours: z.coerce.number().positive('hours must be greater than 0').max(12).optional(),
   reason: reasonSchema,
 };
 
+function requireHoursForHourly(body, ctx) {
+  if ((body.dayPart || 'FULL') === 'HOURLY' && body.hours === undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['hours'],
+      message: 'hours is required for hourly leave',
+    });
+  }
+  if ((body.dayPart || 'FULL') !== 'HOURLY' && body.hours !== undefined) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['hours'],
+      message: 'hours is only allowed for hourly leave',
+    });
+  }
+}
+
 const createOwnSchema = z.object({
-  body: z.object(requestBody),
+  body: z.object(requestBody).superRefine(requireHoursForHourly),
   params: z.object({}).optional(),
   query: z.object({}).optional(),
 });
 
 const createRequestSchema = z.object({
-  body: z.object({
-    employeeId: uuid('Employee id'),
-    ...requestBody,
-  }),
+  body: z
+    .object({
+      employeeId: uuid('Employee id'),
+      ...requestBody,
+    })
+    .superRefine(requireHoursForHourly),
   params: z.object({}).optional(),
   query: z.object({}).optional(),
 });

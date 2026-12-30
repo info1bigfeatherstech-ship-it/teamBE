@@ -1,38 +1,29 @@
-const { COMPANY_TIME_ZONE } = require('../../shifts/constants/shifts.constants');
 const { addDays, toMinutes, shiftLengthMinutes, isRealDate } = require('../../shifts/utils/shift-time');
+const {
+  getCompanyTimeZone,
+  zonedLocalToUtc,
+  officeDateInTimeZone,
+  officeTimeInTimeZone,
+} = require('../../../common/utils/timezone');
 
 const DAY_MINUTES = 24 * 60;
 /** How long after a shift ends a checkout can still belong to that shift. */
 const CHECKOUT_WINDOW_MINUTES = 120;
 
 function officeDateOf(instant) {
-  return new Intl.DateTimeFormat('en-CA', {
-    timeZone: COMPANY_TIME_ZONE,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  }).format(instant);
+  return officeDateInTimeZone(instant, getCompanyTimeZone());
 }
 
 function officeTimeOf(instant) {
-  const parts = new Intl.DateTimeFormat('en-GB', {
-    timeZone: COMPANY_TIME_ZONE,
-    hour: '2-digit',
-    minute: '2-digit',
-    hourCycle: 'h23',
-  }).formatToParts(instant);
-
-  const hour = parts.find((part) => part.type === 'hour').value;
-  const minute = parts.find((part) => part.type === 'minute').value;
-  return `${hour === '24' ? '00' : hour}:${minute}`;
+  return officeTimeInTimeZone(instant, getCompanyTimeZone());
 }
 
 function officeDayStart(dateOnly) {
-  return new Date(`${dateOnly}T00:00:00.000+05:30`);
+  return zonedLocalToUtc(dateOnly, '00:00:00.000', getCompanyTimeZone());
 }
 
 function officeDayEnd(dateOnly) {
-  return new Date(`${dateOnly}T23:59:59.999+05:30`);
+  return zonedLocalToUtc(dateOnly, '23:59:59.999', getCompanyTimeZone());
 }
 
 function parsePunchedAt(value) {

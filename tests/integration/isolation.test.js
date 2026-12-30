@@ -132,6 +132,7 @@ describe('Tenant isolation', () => {
       await prisma.department.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.designation.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.leaveType.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.companySetting.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.refreshToken.deleteMany({ where: { userId: { in: userIds } } });
       await prisma.userSession.deleteMany({ where: { userId: { in: userIds } } });
       await prisma.user.deleteMany({ where: { id: { in: userIds } } });

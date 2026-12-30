@@ -7,6 +7,11 @@ function runWithTenant(tenant, callback) {
   return storage.run(tenant, callback);
 }
 
+/** Same as runWithTenant, but keeps the store for an awaited async job or test. */
+function runWithTenantAsync(tenant, callback) {
+  return storage.run(tenant, async () => callback());
+}
+
 /** Trusted server paths such as login, refresh, and background jobs. */
 function runWithRlsBypass(callback) {
   const current = storage.getStore() || {};
@@ -75,6 +80,7 @@ function withCompanyId(data = {}) {
 
 module.exports = {
   runWithTenant,
+  runWithTenantAsync,
   runWithRlsBypass,
   getTenant,
   getCompanyId,

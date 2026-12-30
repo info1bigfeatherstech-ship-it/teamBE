@@ -5,6 +5,7 @@ const { assertCanDecide, assertCanCancel } = require('../utils/leave-policy');
 const { NotFoundError, ConflictError, ValidationError } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 const logger = require('../../../config/logger');
+const settingsService = require('../../settings/services/settings.service');
 
 function fieldError(field, message) {
   return new ValidationError('Validation failed', { formErrors: [], fieldErrors: { [field]: [message] } });
@@ -38,6 +39,8 @@ class LeavesService {
       description: payload.description || null,
       isPaid: payload.isPaid !== false,
       allowHalfDay: payload.allowHalfDay !== false,
+      allowShortLeave: payload.allowShortLeave === true,
+      allowHourlyLeave: payload.allowHourlyLeave === true,
     });
   }
 
@@ -81,11 +84,13 @@ class LeavesService {
     }
     if (
       (payload.isPaid !== undefined && payload.isPaid !== type.isPaid) ||
-      (payload.allowHalfDay !== undefined && payload.allowHalfDay !== type.allowHalfDay)
+      (payload.allowHalfDay !== undefined && payload.allowHalfDay !== type.allowHalfDay) ||
+      (payload.allowShortLeave !== undefined && payload.allowShortLeave !== type.allowShortLeave) ||
+      (payload.allowHourlyLeave !== undefined && payload.allowHourlyLeave !== type.allowHourlyLeave)
     ) {
       const usage = await leavesModel.countTypeUsage(id);
       if (usage.requests > 0 || usage.balances > 0) {
-        throw new ConflictError('Paid and half-day rules cannot change after this leave type has been used');
+        throw new ConflictError('Paid, half-day, short-leave, and hourly-leave rules cannot change after this leave type has been used');
       }
     }
     return leavesModel.updateType(id, {
@@ -94,6 +99,8 @@ class LeavesService {
       ...(payload.description !== undefined ? { description: payload.description } : {}),
       ...(payload.isPaid !== undefined ? { isPaid: payload.isPaid } : {}),
       ...(payload.allowHalfDay !== undefined ? { allowHalfDay: payload.allowHalfDay } : {}),
+      ...(payload.allowShortLeave !== undefined ? { allowShortLeave: payload.allowShortLeave } : {}),
+      ...(payload.allowHourlyLeave !== undefined ? { allowHourlyLeave: payload.allowHourlyLeave } : {}),
       ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
     });
   }
@@ -171,6 +178,12 @@ class LeavesService {
     if (result.status === 'invalid_half_day') {
       throw new ConflictError('Half-day leave must be a single working day');
     }
+    if (result.status === 'invalid_short') {
+      throw new ConflictError('Short leave must be a single working day');
+    }
+    if (result.status === 'invalid_hourly') {
+      throw new ConflictError('Hourly leave must be a single working day and cannot exceed that shift');
+    }
     if (result.status === 'cross_year') {
       throw new ConflictError('Leave cannot cross a calendar year');
     }
@@ -200,8 +213,27 @@ class LeavesService {
       throw new ConflictError('Cannot apply an inactive leave type');
     }
     const dayPart = payload.dayPart || 'FULL';
-    if (dayPart !== 'FULL' && !leaveType.allowHalfDay) {
+    const leavePolicy = await settingsService.getLeavePolicy(employee.companyId);
+    if ((dayPart === 'FIRST_HALF' || dayPart === 'SECOND_HALF') && !leavePolicy.halfDayEnabled) {
+      throw new ConflictError('Half-day leave is disabled for this company');
+    }
+    if ((dayPart === 'FIRST_HALF' || dayPart === 'SECOND_HALF') && !leaveType.allowHalfDay) {
       throw new ConflictError('This leave type does not allow half-day leave');
+    }
+    if (dayPart === 'SHORT' && !leavePolicy.shortEnabled) {
+      throw new ConflictError('Short leave is disabled for this company');
+    }
+    if (dayPart === 'SHORT' && !leaveType.allowShortLeave) {
+      throw new ConflictError('This leave type does not allow short leave');
+    }
+    if (dayPart === 'HOURLY' && !leavePolicy.hourlyEnabled) {
+      throw new ConflictError('Hourly leave is disabled for this company');
+    }
+    if (dayPart === 'HOURLY' && !leaveType.allowHourlyLeave) {
+      throw new ConflictError('This leave type does not allow hourly leave');
+    }
+    if (dayPart === 'HOURLY' && Number(payload.hours) > leavePolicy.hourlyMaxHours) {
+      throw new ConflictError(`Hourly leave cannot be more than ${leavePolicy.hourlyMaxHours} hours`);
     }
 
     const request = this.unwrapCreate(
@@ -211,8 +243,10 @@ class LeavesService {
         fromDate: payload.from,
         toDate: payload.to,
         dayPart,
+        hours: payload.hours,
         reason: payload.reason,
         actorId: actor.id,
+        leavePolicy,
       })
     );
     logger.info('Leave request created', { requestId: request.id, employeeId, actorId: actor.id });

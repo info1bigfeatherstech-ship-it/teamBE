@@ -8,6 +8,7 @@ const {
   DEFAULT_TIMEZONE,
   DEFAULT_LEAVE_TYPES,
 } = require('../../src/modules/companies/constants/companies.constants');
+const { defaultCompanySettings } = require('../../src/modules/settings/constants/settings.constants');
 
 const SYSTEM_ROLES = [
   {
@@ -147,6 +148,12 @@ async function main() {
       },
     });
 
+    await prisma.companySetting.upsert({
+      where: { companyId: company.id },
+      update: {},
+      create: { companyId: company.id, ...defaultCompanySettings() },
+    });
+
     for (const leaveType of DEFAULT_LEAVE_TYPES) {
       await prisma.leaveType.upsert({
         where: { companyId_code: { companyId: company.id, code: leaveType.code } },
@@ -155,6 +162,8 @@ async function main() {
           description: leaveType.description,
           isPaid: leaveType.isPaid,
           allowHalfDay: leaveType.allowHalfDay,
+          allowShortLeave: leaveType.allowShortLeave,
+          allowHourlyLeave: leaveType.allowHourlyLeave,
           isActive: true,
         },
         create: { ...leaveType, companyId: company.id },
@@ -164,6 +173,7 @@ async function main() {
     console.log(`Seeded ${SYSTEM_ROLES.length} system roles`);
     console.log(`Seeded company ${company.code}`);
     console.log(`Seeded ${DEFAULT_LEAVE_TYPES.length} leave types`);
+    console.log(`Seeded company settings for ${company.code}`);
     console.log(`Seeded admin user ${adminEmail}`);
     console.log(`Seeded platform admin ${platformEmail}`);
   } finally {

@@ -3,8 +3,9 @@ const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { toDateOnly, formatDateOnly } = require('../../shifts/utils/shift-time');
 const { calculateAttendanceDay, eachDate } = require('../utils/attendance-calculator');
 const { lockMonths, monthsBetween, closedMonthsIn, monthOf } = require('../../months/utils/month-lock');
-const { scopedWhere, getCompanyId } = require('../../../common/tenant/context');
+const { scopedWhere, getCompanyId, getTenant, runWithTenantAsync } = require('../../../common/tenant/context');
 const { ConflictError } = require('../../../common/errors/AppError');
+const settingsService = require('../../settings/services/settings.service');
 
 function employeeCompanyId(employee) {
   const companyId = employee?.companyId || getCompanyId();
@@ -120,7 +121,7 @@ class AttendanceModel {
         fromDate: { lte: range.lte },
         toDate: { gte: range.gte },
       },
-      select: { id: true, fromDate: true, toDate: true, dayPart: true },
+      select: { id: true, fromDate: true, toDate: true, dayPart: true, hours: true },
     });
     const leaveOn = (date) =>
       approvedLeaves.find((leave) => {
@@ -145,47 +146,68 @@ class AttendanceModel {
 
     const companyId = employeeCompanyId(employee);
     const closed = new Set(await closedMonthsIn(tx, companyId, start, to));
-
-    let written = 0;
-    for (const date of eachDate(start, to)) {
-      if (closed.has(monthOf(date))) {
-        continue;
-      }
-      const assignment = assignmentOn(assignments, date);
-      if (!assignment) {
-        continue;
-      }
-      const dayPunches = punchesByDate.get(date) || [];
-      // Inactive staff are not marked absent on days they never had a record.
-      // An open empty day is dropped. A finalized day is recalculated after every counted punch is ignored.
-      if (!employee.isActive && dayPunches.length === 0) {
-        if (!existingDays.has(date) || openDays.has(date)) {
-          await dropOpenDay(date);
-          continue;
-        }
-      }
-
-      const result = calculateAttendanceDay({
-        date,
-        shift: assignment.shift,
-        punches: dayPunches,
-        leave: leaveOn(date),
-        now,
-      });
-      if (!result) {
-        await dropOpenDay(date);
-        continue;
-      }
-
-      const day = toDateOnly(date);
-      await tx.attendanceDay.upsert({
-        where: { employeeId_date: { employeeId: employee.id, date: day } },
-        create: { companyId, employeeId: employee.id, date: day, ...result },
-        update: result,
-      });
-      written += 1;
+    const company = await tx.company.findUnique({
+      where: { id: companyId },
+      select: { timezone: true, code: true },
+    });
+    if (!company) {
+      throw new ConflictError('Company is required to calculate attendance');
     }
-    return written;
+    const policy = await settingsService.getAttendancePolicy(companyId);
+    const tenant = getTenant() || {};
+
+    return runWithTenantAsync(
+      {
+        ...tenant,
+        companyId: tenant.companyId || companyId,
+        companyCode: tenant.companyCode || company.code,
+        timezone: company.timezone,
+        platformAdmin: false,
+      },
+      async () => {
+        let written = 0;
+        for (const date of eachDate(start, to)) {
+          if (closed.has(monthOf(date))) {
+            continue;
+          }
+          const assignment = assignmentOn(assignments, date);
+          if (!assignment) {
+            continue;
+          }
+          const dayPunches = punchesByDate.get(date) || [];
+          // Inactive staff are not marked absent on days they never had a record.
+          // An open empty day is dropped. A finalized day is recalculated after every counted punch is ignored.
+          if (!employee.isActive && dayPunches.length === 0) {
+            if (!existingDays.has(date) || openDays.has(date)) {
+              await dropOpenDay(date);
+              continue;
+            }
+          }
+
+          const result = calculateAttendanceDay({
+            date,
+            shift: assignment.shift,
+            punches: dayPunches,
+            leave: leaveOn(date),
+            now,
+            policy,
+          });
+          if (!result) {
+            await dropOpenDay(date);
+            continue;
+          }
+
+          const day = toDateOnly(date);
+          await tx.attendanceDay.upsert({
+            where: { employeeId_date: { employeeId: employee.id, date: day } },
+            create: { companyId, employeeId: employee.id, date: day, ...result },
+            update: result,
+          });
+          written += 1;
+        }
+        return written;
+      }
+    );
   }
 
   async recalculateEmployee(employeeId, from, to, now) {

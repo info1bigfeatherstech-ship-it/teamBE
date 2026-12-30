@@ -192,11 +192,11 @@ Isolation is enforced in layers:
 |---|---|---|---|
 | GET | `/companies/me` | Company login | Current company |
 | GET | `/companies` | PLATFORM_ADMIN | List companies |
-| POST | `/companies` | PLATFORM_ADMIN | Create company, default leave types, and first ADMIN |
+| POST | `/companies` | PLATFORM_ADMIN | Create company, default leave types, default settings, and first ADMIN |
 | GET | `/companies/:id` | PLATFORM_ADMIN | Get company by id |
 | PATCH | `/companies/:id` | PLATFORM_ADMIN | Update name, timezone, or active status |
 
-`POST /companies` body needs `name`, `code`, optional `timezone` (default `Asia/Kolkata`), and `admin.email`, `admin.firstName`, `admin.lastName`, `admin.password`. The first admin must change the temporary password after login.
+`POST /companies` body needs `name`, `code`, optional `timezone` (default `Asia/Kolkata`), and `admin.email`, `admin.firstName`, `admin.lastName`, `admin.password`. The first admin must change the temporary password after login. Create also writes default settings: full day 75%, half day 40%, short-day attendance off, half-day leave on, short and hourly leave off, payroll day basis `CALENDAR`. `CL` allows short and hourly leave.
 
 ## Users APIs
 
@@ -298,7 +298,7 @@ A shift assignment cannot start on or before a date that already has punches. A 
 
 `ADMIN` and `HR` can calculate attendance. `MANAGER` can read it. Any login linked to an employee can read its own attendance.
 
-Attendance is recalculated whenever a punch is recorded, and an hourly job closes the last three days. The first punch is check-in. While the shift is running, `checkOutAt` stays `null` and the latest punch is shown in `lastPunchAt`. After the shift ends, the last punch becomes check-out and `isFinalized` becomes `true`. A job every 5 minutes finalizes ended shifts, and reads finalize them too. Summary time totals include only finalized days. Break is deducted when the employee stayed at least half of the shift. A full day needs `ATTENDANCE_FULL_DAY_PERCENT` (75) of scheduled minutes and a half day needs `ATTENDANCE_HALF_DAY_PERCENT` (40). A shift that has not ended stays `IN_PROGRESS`. After a month is `CLOSED`, `POST /attendance/calculate` for a range that touches that month returns `409`. The hourly job skips closed dates. Reads stay allowed.
+Attendance is recalculated whenever a punch is recorded, and an hourly job closes the last three days of each active company in that company's timezone. The first punch is check-in. While the shift is running, `checkOutAt` stays `null` and the latest punch is shown in `lastPunchAt`. After the shift ends, the last punch becomes check-out and `isFinalized` becomes `true`. A job every 5 minutes finalizes ended shifts, and reads finalize them too. Summary time totals include only finalized days. Break follows the company's `attendanceBreakRule` (default `HALF_SHIFT`). Repeat punches inside `attendanceRepeatPunchMinutes` (default 1) are not check-out. A single distinct punch uses `attendanceSinglePunchStatus` (default `MISSING_PUNCH`). A full day needs the company's `attendanceFullDayPercent` (default 75) of scheduled minutes and a half day needs `attendanceHalfDayPercent` (default 40). If `attendanceShortDayEnabled` is true, a day at or above `attendanceShortDayPercent` and below the half-day percent is `SHORT_DAY`. Env percents are only the defaults used when a company is created. A shift that has not ended stays `IN_PROGRESS`. After a month is `CLOSED`, `POST /attendance/calculate` for a range that touches that month returns `409`. The hourly job skips closed dates. Reads stay allowed.
 
 | Method | Endpoint | Purpose |
 |---|---|---|
@@ -330,20 +330,20 @@ A punch is never edited or deleted. Adding a missing punch creates a `MANUAL` pu
 
 Any login can read leave types. `ADMIN` and `HR` create, update, and deactivate leave types, and they manage balances and requests for others. `MANAGER` can read requests and approve or reject direct reports. Any login linked to an employee can apply, view, and cancel its own pending leave.
 
-Seeded types are `CL`, `SL`, `EL` (paid) and `LWP` (unpaid). A paid request holds yearly balance as `pending`. Approval moves it to `used` and recalculates attendance up to today. Weekly offs are not charged. A request cannot cross a calendar year, overlap another pending or approved request, or start before joining. Half-day leave is one working day. `FIRST_HALF` and `SECOND_HALF` can share a date. Pending leave does not change attendance. Approved full-day leave with no punches becomes `LEAVE`. Approved half-day leave with no punches becomes `HALF_DAY`.
+Seeded types are `CL`, `SL`, `EL` (paid) and `LWP` (unpaid). `CL` allows short and hourly leave. A paid request holds yearly balance as `pending`. Approval moves it to `used` and recalculates attendance up to today. Weekly offs are not charged. A request cannot cross a calendar year, overlap another pending or approved request, or start before joining. Half-day, short, and hourly leave are one working day. `FIRST_HALF` and `SECOND_HALF` can share a date. `SHORT` and `HOURLY` cannot share a date with other leave. Half-day charges `leaveHalfDayCharge` (default 0.5). Short leave charges `leaveShortCharge` (default 0.25). Hourly leave charges `hours / scheduled hours`. If the company switch for that day part is false, the request returns `409`. Pending leave does not change attendance. Approved full-day leave with no punches becomes `LEAVE`. Approved half-day leave with no punches becomes `HALF_DAY`. Approved short or hourly leave with no punches becomes `SHORT_DAY`.
 
 | Method | Endpoint | Query or body | Who |
 |---|---|---|---|
 | GET | `/leaves/types` | Query optional: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder` | Any login |
-| POST | `/leaves/types` | Body: `name`, `code`, optional `description`, `isPaid`, `allowHalfDay` | ADMIN, HR |
+| POST | `/leaves/types` | Body: `name`, `code`, optional `description`, `isPaid`, `allowHalfDay`, `allowShortLeave`, `allowHourlyLeave` | ADMIN, HR |
 | GET | `/leaves/types/:id` | Path: type id | Any login |
-| PATCH | `/leaves/types/:id` | Body: any of `name`, `code`, `description`, `isPaid`, `allowHalfDay`, `isActive` | ADMIN, HR |
+| PATCH | `/leaves/types/:id` | Body: any of `name`, `code`, `description`, `isPaid`, `allowHalfDay`, `allowShortLeave`, `allowHourlyLeave`, `isActive` | ADMIN, HR |
 | DELETE | `/leaves/types/:id` | No body | ADMIN, HR |
 | GET | `/leaves/balances` | Query required: `employeeId`, `year` | ADMIN, HR, MANAGER |
 | PUT | `/leaves/balances` | Body: `employeeId`, `leaveTypeId`, `year`, `allocated` | ADMIN, HR |
 | GET | `/leaves/me/balances` | Query required: `year` | Linked employee |
-| POST | `/leaves` | Body: `employeeId`, `leaveTypeId`, `from`, `to`, `reason`, optional `dayPart` | ADMIN, HR |
-| POST | `/leaves/me` | Body: `leaveTypeId`, `from`, `to`, `reason`, optional `dayPart` | Linked employee |
+| POST | `/leaves` | Body: `employeeId`, `leaveTypeId`, `from`, `to`, `reason`, optional `dayPart`, and `hours` for `HOURLY` | ADMIN, HR |
+| POST | `/leaves/me` | Body: `leaveTypeId`, `from`, `to`, `reason`, optional `dayPart`, and `hours` for `HOURLY` | Linked employee |
 | GET | `/leaves` | Query optional: `employeeId`, `departmentId`, `leaveTypeId`, `status`, `from`, `to`, `page`, `pageSize` | ADMIN, HR, MANAGER |
 | GET | `/leaves/:id` | Path: request id | ADMIN, HR, MANAGER |
 | POST | `/leaves/:id/approve` | Body optional: `note` | ADMIN, HR, reporting MANAGER |
@@ -373,7 +373,7 @@ Leave type CRUD is for `ADMIN` and `HR`. `DELETE /leaves/types/:id` deactivates 
 
 ## Months APIs
 
-`ADMIN` and `HR` can read months and close an ended month. Only `ADMIN` can reopen a closed month. The calendar month uses Asia/Kolkata.
+`ADMIN` and `HR` can read months and close an ended month. Only `ADMIN` can reopen a closed month. The calendar month uses the company timezone.
 
 A previous month stays `OPEN` or `READY` until it is closed. `READY` means the month has ended and can be closed after blockers are cleared. Closing recalculates that month first. Close is refused when pending leave overlaps the month, a day is still `IN_PROGRESS`, a day is `MISSING_PUNCH`, or an active employee with punches or leave in the month has no overlapping shift. After close, punch, correction, leave write, and attendance calculate for that month return `409`. Reads stay allowed.
 
@@ -400,6 +400,58 @@ POST /api/v1/months/2026-03/reopen
 ```
 
 The current month and a future month cannot be closed. Reopen needs a reason of 5-500 characters. `GET /months/:month` returns blockers while the month is not closed.
+
+## Settings APIs
+
+Any company login can read settings. `ADMIN` and `HR` can update them. `PLATFORM_ADMIN` receives `403`. Each company sees only its own row.
+
+| Method | Endpoint | Query or body | Who |
+|---|---|---|---|
+| GET | `/settings/status` | None | Public |
+| GET | `/settings` | None | Any company login |
+| PATCH | `/settings` | Body: any of `timezone`, attendance percents and short-day fields, break rule, repeat-punch minutes, single-punch status, leave switches and charges, `leaveHourlyMaxHours`, `payrollDayBasis` | ADMIN, HR |
+
+```http
+GET /api/v1/settings
+PATCH /api/v1/settings
+```
+
+```json
+{
+  "attendanceShortDayEnabled": true,
+  "leaveShortEnabled": true,
+  "leaveHourlyEnabled": true,
+  "leaveShortCharge": 0.25,
+  "leaveHourlyMaxHours": 4
+}
+```
+
+Example short leave after that patch, on casual leave:
+
+```json
+{
+  "leaveTypeId": "<CL-id>",
+  "from": "2026-12-16",
+  "to": "2026-12-16",
+  "dayPart": "SHORT",
+  "reason": "Bank work in the afternoon"
+}
+```
+
+Example hourly leave:
+
+```json
+{
+  "leaveTypeId": "<CL-id>",
+  "from": "2026-12-17",
+  "to": "2026-12-17",
+  "dayPart": "HOURLY",
+  "hours": 2,
+  "reason": "Hospital visit for two hours"
+}
+```
+
+Short-day percent must stay below half-day percent, and half-day percent must stay below full-day percent. Short-leave charge cannot exceed the half-day charge. `payrollDayBasis` is `CALENDAR` or `WORKING` and is stored for later payroll. Changing settings does not rewrite a closed month. Defaults keep the old 75/40 attendance rule, half-day leave on, and short or hourly leave off.
 
 ## Validation errors
 

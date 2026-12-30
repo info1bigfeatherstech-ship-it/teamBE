@@ -16,12 +16,24 @@ const employeeSelect = {
   reportingManagerId: true,
   userId: true,
   dateOfJoining: true,
+  companyId: true,
   department: { select: { id: true, name: true, code: true } },
 };
 
 const requestInclude = {
   employee: { select: employeeSelect },
-  leaveType: { select: { id: true, name: true, code: true, isPaid: true, allowHalfDay: true, isActive: true } },
+  leaveType: {
+    select: {
+      id: true,
+      name: true,
+      code: true,
+      isPaid: true,
+      allowHalfDay: true,
+      allowShortLeave: true,
+      allowHourlyLeave: true,
+      isActive: true,
+    },
+  },
   createdBy: { select: { id: true, email: true, firstName: true, lastName: true } },
   decidedBy: { select: { id: true, email: true, firstName: true, lastName: true } },
   cancelledBy: { select: { id: true, email: true, firstName: true, lastName: true } },
@@ -185,7 +197,7 @@ class LeavesModel {
     }
   }
 
-  async createRequest({ employee, leaveType, fromDate, toDate, dayPart, reason, actorId }) {
+  async createRequest({ employee, leaveType, fromDate, toDate, dayPart, hours, reason, actorId, leavePolicy }) {
     try {
       return await this.db.$transaction(
         async (tx) => {
@@ -209,7 +221,14 @@ class LeavesModel {
             },
             include: { shift: true },
           });
-          const counted = countLeaveDays({ from: fromDate, to: toDate, dayPart, assignments });
+          const counted = countLeaveDays({
+            from: fromDate,
+            to: toDate,
+            dayPart,
+            hours,
+            assignments,
+            policy: leavePolicy,
+          });
           if (counted.status !== 'ok') {
             return counted;
           }
@@ -270,6 +289,7 @@ class LeavesModel {
               fromDate: toDateOnly(fromDate),
               toDate: toDateOnly(toDate),
               dayPart,
+              hours: dayPart === 'HOURLY' ? hours : null,
               days: counted.days,
               reason,
               createdByUserId: actorId,

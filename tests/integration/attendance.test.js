@@ -177,6 +177,115 @@ describe('Attendance calculation rules', () => {
     });
     assert.equal(half.status, 'HALF_DAY');
     assert.equal(half.leaveDayPart, 'FIRST_HALF');
+
+    const shortLeave = calculateAttendanceDay({
+      date: '2026-04-02',
+      shift: dayShift,
+      punches: [],
+      leave: { id: 'leave-3', dayPart: 'SHORT' },
+      now: new Date('2026-04-10T00:00:00+05:30'),
+      policy,
+    });
+    assert.equal(shortLeave.status, 'SHORT_DAY');
+  });
+
+  it('marks a short day only when the company enables that status', () => {
+    const punches = ['2026-04-02T09:30:00', '2026-04-02T12:00:00'].map((time) => ({
+      punchedAt: new Date(`${time}+05:30`),
+    }));
+    const now = new Date('2026-04-10T00:00:00+05:30');
+    const withoutShort = calculateAttendanceDay({
+      date: '2026-04-02',
+      shift: dayShift,
+      punches,
+      now,
+      policy,
+    });
+    assert.equal(withoutShort.status, 'ABSENT');
+
+    const withShort = calculateAttendanceDay({
+      date: '2026-04-02',
+      shift: dayShift,
+      punches,
+      now,
+      policy: { ...policy, shortDayEnabled: true, shortDayPercent: 25 },
+    });
+    assert.equal(withShort.status, 'SHORT_DAY');
+  });
+
+  it('uses the company break rule, repeat-punch window, and single-punch status', () => {
+    const now = new Date('2026-04-10T00:00:00+05:30');
+    const punches = ['2026-04-02T09:30:00', '2026-04-02T18:30:00'].map((time) => ({
+      punchedAt: new Date(`${time}+05:30`),
+    }));
+    const always = calculateAttendanceDay({
+      date: '2026-04-02',
+      shift: dayShift,
+      punches,
+      now,
+      policy: { ...policy, breakRule: 'ALWAYS' },
+    });
+    assert.equal(always.workedMinutes, 480);
+
+    const never = calculateAttendanceDay({
+      date: '2026-04-02',
+      shift: dayShift,
+      punches,
+      now,
+      policy: { ...policy, breakRule: 'NEVER' },
+    });
+    assert.equal(never.workedMinutes, 540);
+
+    const closeTaps = ['2026-04-02T09:30:00', '2026-04-02T09:31:30'].map((time) => ({
+      punchedAt: new Date(`${time}+05:30`),
+    }));
+    assert.equal(
+      calculateAttendanceDay({
+        date: '2026-04-02',
+        shift: dayShift,
+        punches: closeTaps,
+        now,
+        policy: { ...policy, repeatPunchMinutes: 1 },
+      }).status,
+      'ABSENT'
+    );
+    assert.equal(
+      calculateAttendanceDay({
+        date: '2026-04-02',
+        shift: dayShift,
+        punches: closeTaps,
+        now,
+        policy: { ...policy, repeatPunchMinutes: 2 },
+      }).status,
+      'MISSING_PUNCH'
+    );
+
+    assert.equal(
+      calculateAttendanceDay({
+        date: '2026-04-02',
+        shift: dayShift,
+        punches: [{ punchedAt: new Date('2026-04-02T09:30:00+05:30') }],
+        now,
+        policy: { ...policy, singlePunchStatus: 'ABSENT' },
+      }).status,
+      'ABSENT'
+    );
+  });
+
+  it('credits hourly leave minutes toward a worked day', () => {
+    const hourly = calculateAttendanceDay({
+      date: '2026-04-02',
+      shift: dayShift,
+      punches: ['2026-04-02T09:30:00', '2026-04-02T16:30:00'].map((time) => ({
+        punchedAt: new Date(`${time}+05:30`),
+      })),
+      leave: { id: 'leave-4', dayPart: 'HOURLY', hours: 2 },
+      now: new Date('2026-04-10T00:00:00+05:30'),
+      policy,
+    });
+    // 09:30-16:30 is 420 minutes, break deducted, plus 2 hours leave credit.
+    assert.equal(hourly.workedMinutes, 360);
+    assert.equal(hourly.status, 'PRESENT');
   });
 
   it('records weekly off work without late or early leave', () => {

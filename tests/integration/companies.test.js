@@ -66,6 +66,7 @@ describe('Companies API', () => {
       await prisma.userSession.deleteMany({ where: { userId: { in: userIds } } });
       await prisma.department.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.leaveType.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.companySetting.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.user.deleteMany({ where: { id: { in: userIds } } });
       await prisma.company.deleteMany({ where: { id: { in: createdCompanyIds } } });
     }
@@ -97,6 +98,21 @@ describe('Companies API', () => {
       where: { companyId: response.body.data.company.id },
     });
     assert.equal(leaveTypes.length, 4);
+
+    const settings = await getRequiredPrisma().companySetting.findFirst({
+      where: { companyId: response.body.data.company.id },
+    });
+    assert.ok(settings);
+    assert.equal(settings.attendanceFullDayPercent, 75);
+    assert.equal(settings.attendanceHalfDayPercent, 40);
+    assert.equal(settings.leaveHalfDayEnabled, true);
+    assert.equal(settings.attendanceShortDayEnabled, false);
+    assert.equal(settings.leaveShortEnabled, false);
+    assert.equal(settings.leaveHourlyEnabled, false);
+    assert.equal(settings.payrollDayBasis, 'CALENDAR');
+    const casual = leaveTypes.find((type) => type.code === 'CL');
+    assert.equal(casual.allowShortLeave, true);
+    assert.equal(casual.allowHourlyLeave, true);
 
     const signedIn = await login(app, email, 'CompanyAdmin@123', code);
     assert.equal(signedIn.status, 200);

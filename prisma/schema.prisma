@@ -29,9 +29,54 @@ model Company {
   leaveBalances LeaveBalance[]
   leaveRequests LeaveRequest[]
   attendanceMonths AttendanceMonth[]
+  settings    CompanySetting?
 
   @@index([isActive])
   @@map("companies")
+}
+
+enum PayrollDayBasis {
+  CALENDAR
+  WORKING
+}
+
+enum AttendanceBreakRule {
+  HALF_SHIFT
+  ALWAYS
+  NEVER
+}
+
+enum AttendanceSinglePunchStatus {
+  MISSING_PUNCH
+  ABSENT
+  HALF_DAY
+}
+
+/// Per-company attendance, leave, and later payroll rules. Timezone stays on Company.
+model CompanySetting {
+  id                            String                        @id @default(uuid()) @db.Uuid
+  companyId                     String                        @unique @map("company_id") @db.Uuid
+  company                       Company                       @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  attendanceFullDayPercent      Int                           @default(75) @map("attendance_full_day_percent")
+  attendanceHalfDayPercent      Int                           @default(40) @map("attendance_half_day_percent")
+  attendanceShortDayEnabled     Boolean                       @default(false) @map("attendance_short_day_enabled")
+  attendanceShortDayPercent     Int                           @default(25) @map("attendance_short_day_percent")
+  attendanceShortDayCredit      Decimal                       @default(0.75) @map("attendance_short_day_credit") @db.Decimal(3, 2)
+  attendanceBreakRule           AttendanceBreakRule           @default(HALF_SHIFT) @map("attendance_break_rule")
+  attendanceRepeatPunchMinutes  Int                           @default(1) @map("attendance_repeat_punch_minutes")
+  attendanceSinglePunchStatus   AttendanceSinglePunchStatus   @default(MISSING_PUNCH) @map("attendance_single_punch_status")
+  leaveHalfDayEnabled           Boolean                       @default(true) @map("leave_half_day_enabled")
+  leaveShortEnabled             Boolean                       @default(false) @map("leave_short_enabled")
+  leaveHourlyEnabled            Boolean                       @default(false) @map("leave_hourly_enabled")
+  leaveHalfDayCharge            Decimal                       @default(0.50) @map("leave_half_day_charge") @db.Decimal(3, 2)
+  leaveShortCharge              Decimal                       @default(0.25) @map("leave_short_charge") @db.Decimal(3, 2)
+  leaveHourlyMaxHours           Decimal                       @default(4.00) @map("leave_hourly_max_hours") @db.Decimal(4, 2)
+  payrollDayBasis               PayrollDayBasis               @default(CALENDAR) @map("payroll_day_basis")
+  createdAt                     DateTime                      @default(now()) @map("created_at")
+  updatedAt                     DateTime                      @updatedAt @map("updated_at")
+
+  @@unique([companyId, id])
+  @@map("company_settings")
 }
 
 model Role {
@@ -326,6 +371,7 @@ model PunchCorrection {
 enum AttendanceStatus {
   PRESENT
   HALF_DAY
+  SHORT_DAY
   ABSENT
   WEEKLY_OFF
   MISSING_PUNCH
@@ -337,6 +383,8 @@ enum LeaveDayPart {
   FULL
   FIRST_HALF
   SECOND_HALF
+  SHORT
+  HOURLY
 }
 
 enum LeaveRequestStatus {
@@ -354,9 +402,11 @@ model LeaveType {
   name         String         @db.VarChar(80)
   code         String         @db.VarChar(50)
   description  String?        @db.VarChar(255)
-  isPaid       Boolean        @default(true) @map("is_paid")
-  allowHalfDay Boolean        @default(true) @map("allow_half_day")
-  isActive     Boolean        @default(true) @map("is_active")
+  isPaid           Boolean        @default(true) @map("is_paid")
+  allowHalfDay     Boolean        @default(true) @map("allow_half_day")
+  allowShortLeave  Boolean        @default(false) @map("allow_short_leave")
+  allowHourlyLeave Boolean        @default(false) @map("allow_hourly_leave")
+  isActive         Boolean        @default(true) @map("is_active")
   createdAt    DateTime       @default(now()) @map("created_at")
   updatedAt    DateTime       @updatedAt @map("updated_at")
   balances     LeaveBalance[]
@@ -379,9 +429,9 @@ model LeaveBalance {
   leaveTypeId String    @map("leave_type_id") @db.Uuid
   leaveType   LeaveType @relation(fields: [leaveTypeId], references: [id], onDelete: Restrict)
   year        Int
-  allocated   Decimal   @db.Decimal(6, 1)
-  used        Decimal   @default(0) @db.Decimal(6, 1)
-  pending     Decimal   @default(0) @db.Decimal(6, 1)
+  allocated   Decimal   @db.Decimal(6, 2)
+  used        Decimal   @default(0) @db.Decimal(6, 2)
+  pending     Decimal   @default(0) @db.Decimal(6, 2)
   createdAt   DateTime  @default(now()) @map("created_at")
   updatedAt   DateTime  @updatedAt @map("updated_at")
 
@@ -404,7 +454,8 @@ model LeaveRequest {
   fromDate          DateTime           @map("from_date") @db.Date
   toDate            DateTime           @map("to_date") @db.Date
   dayPart           LeaveDayPart       @default(FULL) @map("day_part")
-  days              Decimal            @db.Decimal(5, 1)
+  hours             Decimal?           @db.Decimal(4, 2)
+  days              Decimal            @db.Decimal(5, 2)
   reason            String             @db.VarChar(500)
   status            LeaveRequestStatus @default(PENDING)
   decisionNote      String?            @map("decision_note") @db.VarChar(500)

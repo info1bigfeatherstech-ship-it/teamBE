@@ -11,6 +11,22 @@ class SettingsController {
       data: settingsView.status(status),
     });
   });
+
+  getCurrent = asyncHandler(async (req, res) => {
+    const settings = await settingsService.getCurrent();
+    return success(res, {
+      message: 'Company settings fetched successfully',
+      data: settingsView.one(settings),
+    });
+  });
+
+  updateCurrent = asyncHandler(async (req, res) => {
+    const settings = await settingsService.updateCurrent(req.validated.body);
+    return success(res, {
+      message: 'Company settings updated successfully',
+      data: settingsView.one(settings),
+    });
+  });
 }
 
 module.exports = new SettingsController();

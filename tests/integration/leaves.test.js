@@ -96,6 +96,9 @@ async function dayOf(worker, date) {
 }
 
 const dayShift = {
+  startTime: '09:30',
+  endTime: '18:30',
+  breakMinutes: 60,
   weeklyOffDays: [0],
 };
 
@@ -125,6 +128,23 @@ describe('Leave day rules', () => {
       assignments,
     });
     assert.equal(half.days, 0.5);
+
+    const short = countLeaveDays({
+      from: '2026-04-02',
+      to: '2026-04-02',
+      dayPart: 'SHORT',
+      assignments,
+    });
+    assert.equal(short.days, 0.25);
+
+    const hourly = countLeaveDays({
+      from: '2026-04-02',
+      to: '2026-04-02',
+      dayPart: 'HOURLY',
+      hours: 2,
+      assignments,
+    });
+    assert.equal(hourly.days, 0.25);
   });
 
   it('rejects a missing shift, an empty working range, and a multi-day half', () => {
@@ -147,6 +167,13 @@ describe('Leave day rules', () => {
     assert.equal(
       halfDaysConflict(
         { fromDate: '2026-04-02', toDate: '2026-04-02', dayPart: 'FULL' },
+        { fromDate: '2026-04-02', toDate: '2026-04-02', dayPart: 'FIRST_HALF' }
+      ),
+      true
+    );
+    assert.equal(
+      halfDaysConflict(
+        { fromDate: '2026-04-02', toDate: '2026-04-02', dayPart: 'SHORT' },
         { fromDate: '2026-04-02', toDate: '2026-04-02', dayPart: 'FIRST_HALF' }
       ),
       true
@@ -301,7 +328,7 @@ describe('Leaves API', () => {
       employeeId: employee.id,
       leaveTypeId: clType.id,
       year: 2026,
-      allocated: 1.25,
+      allocated: 1.1,
     })).status, 422);
   });
 

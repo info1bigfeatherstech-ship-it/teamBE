@@ -2,6 +2,7 @@ const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { ConflictError, NotFoundError } = require('../../../common/errors/AppError');
 const { DEFAULT_LEAVE_TYPES } = require('../constants/companies.constants');
+const { defaultCompanySettings } = require('../../settings/constants/settings.constants');
 const { lockEmail } = require('../../../common/utils/email-lock');
 
 class CompaniesModel {
@@ -64,6 +65,13 @@ class CompaniesModel {
             companyId: created.id,
             isActive: true,
           })),
+        });
+
+        await tx.companySetting.create({
+          data: {
+            companyId: created.id,
+            ...defaultCompanySettings(),
+          },
         });
 
         const adminUser = await tx.user.create({
