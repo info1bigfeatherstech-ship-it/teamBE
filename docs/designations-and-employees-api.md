@@ -1,15 +1,17 @@
 # Team Centro API for Frontend
 
-Frontend handoff for Companies, Designations, Employees, Shifts, Punches, Attendance, Corrections, Leaves, and Months.
+Frontend and developer handoff for Auth, Companies, Designations, Employees, Shifts, Punches, Attendance, Corrections, Leaves, and Months. This file is the API contract for the current backend. Keep it with the product so a later developer can implement the same screens without reading the source.
 
 Base URL: `http://localhost:4001/api/v1`
 
-Every request below needs:
+Every protected request below needs:
 
 ```http
 Authorization: Bearer <accessToken>
 Content-Type: application/json
 ```
+
+`POST /auth/login` does not need a Bearer token. While a temporary password is pending, only `/auth/me`, `/auth/change-password`, `/auth/refresh`, and `/auth/logout` work.
 
 Login, refresh, and logout must send cookies:
 
@@ -130,17 +132,20 @@ If a call returns `403` with `code: "PASSWORD_CHANGE_REQUIRED"`, open the change
 
 ## Screen flow
 
-1. Company login with `POST /auth/login` and `companyCode`, `email`, and `password`. Platform admin omits `companyCode`. Keep `accessToken` in memory. The refresh token stays in the cookie. After login, `GET /companies/me` returns the current company.
-2. Designation screen: list, create, edit, deactivate designations.
-3. Employee screen: load active departments and designations for the dropdowns.
-4. If the employee should log in, send `login.password`. `login.roleId` is optional and defaults to `EMPLOYEE`.
-5. Employee list can filter by department and designation.
-6. Shift screen: create shifts, then assign a shift to an employee from a date.
-7. Punch screen: view punches. Until machines are connected, ADMIN or HR can record test punches.
-8. Attendance screen: view daily attendance and the monthly summary.
-9. Correction screen: ADMIN or HR adds a missing punch, ignores a wrong punch, or restores an ignored punch. Reason is required.
-10. Employee self-service: show `/attendance/me`, `/attendance/me/summary`, `/corrections/me`, `/leaves/me`, and `/leaves/me/balances`.
-11. Leave screen: allocate yearly paid balances, then approve or reject pending requests. Approved leave updates attendance.
+1. Company login with `POST /auth/login` and `companyCode`, `email`, and `password`. Platform admin omits `companyCode`. Keep `accessToken` in memory. The refresh token stays in the cookie.
+2. If login returns `user.mustChangePassword: true`, open the change-password screen immediately. Until that password is replaced, every business API returns `403` `PASSWORD_CHANGE_REQUIRED`. After `POST /auth/change-password`, login again with the new password.
+3. After a company login, `GET /companies/me` returns the current company. After a platform-admin login, show the company list and create-company form. Platform admin cannot open company business screens.
+4. A newly created company is not ready for HR work until its first admin logs in, changes the temporary password, and logs in again.
+5. Designation screen: list, create, edit, deactivate designations.
+6. Employee screen: load active departments and designations for the dropdowns.
+7. If the employee should log in, send `login.password`. `login.roleId` is optional and defaults to `EMPLOYEE`.
+8. Employee list can filter by department and designation.
+9. Shift screen: create shifts, then assign a shift to an employee from a date.
+10. Punch screen: view punches. Until machines are connected, ADMIN or HR can record test punches.
+11. Attendance screen: view daily attendance and the monthly summary.
+12. Correction screen: ADMIN or HR adds a missing punch, ignores a wrong punch, or restores an ignored punch. Reason is required.
+13. Employee self-service: show `/attendance/me`, `/attendance/me/summary`, `/corrections/me`, `/leaves/me`, and `/leaves/me/balances`.
+14. Leave screen: allocate yearly paid balances, then approve or reject pending requests. Approved leave updates attendance.
 
 Dropdown calls:
 
@@ -158,7 +163,22 @@ Dropdown calls:
 
 ## Login and company
 
-Company login:
+Auth calls that do not need a Bearer token: `POST /auth/login`, `POST /auth/refresh`, and `POST /auth/logout`. Refresh and logout still need `credentials: 'include'` because the refresh token is an `httpOnly` cookie.
+
+| Method | URL | Who | Query or body |
+|---|---|---|---|
+| POST | `/auth/login` | Public | Company: `companyCode`, `email`, `password`. Platform admin: `email`, `password` |
+| POST | `/auth/refresh` | Logged-in browser | No body. Cookie only |
+| POST | `/auth/logout` | Optional token or cookie | No body |
+| GET | `/auth/me` | Any logged-in user, including temporary password | No query or body |
+| POST | `/auth/change-password` | Any logged-in user, including temporary password | Body: `currentPassword`, `newPassword` |
+| GET | `/companies/me` | Company login after password change | No query or body |
+| GET | `/companies` | PLATFORM_ADMIN | Optional query: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder` |
+| POST | `/companies` | PLATFORM_ADMIN | Body: `name`, `code`, optional `timezone`, and `admin` |
+| GET | `/companies/:id` | PLATFORM_ADMIN | Path company UUID. No body |
+| PATCH | `/companies/:id` | PLATFORM_ADMIN | Body: any of `name`, `timezone`, `isActive` |
+
+### Company login
 
 ```http
 POST /api/v1/auth/login
@@ -172,11 +192,137 @@ POST /api/v1/auth/login
 }
 ```
 
-`companyCode` is 2-50 characters, starts with a letter, and uses `A-Z`, `0-9`, and `_`. A company user who omits `companyCode` receives `401`. Wrong company, email, or password also returns `401`. An inactive company returns `403`.
+No query. `companyCode` is 2-50 characters, starts with a letter, and uses `A-Z`, `0-9`, and `_`. A company user who omits `companyCode` receives `401`. Wrong company, email, or password also returns `401`. An inactive company returns `403`. After 5 wrong passwords the account locks for 15 minutes and login returns `403`.
 
-The login response `user.company` has `id`, `name`, `code`, and `timezone`. Platform admin has `user.company: null`.
+Success `200`:
 
-`GET /companies/me` needs a company login. No query or body.
+```json
+{
+  "success": true,
+  "message": "Login successful",
+  "data": {
+    "accessToken": "jwt",
+    "tokenType": "Bearer",
+    "expiresIn": "15m",
+    "user": {
+      "id": "uuid",
+      "email": "admin@teamcentro.local",
+      "firstName": "Team",
+      "lastName": "Admin",
+      "fullName": "Team Admin",
+      "isActive": true,
+      "mustChangePassword": false,
+      "role": { "id": "uuid", "name": "Administrator", "code": "ADMIN" },
+      "company": {
+        "id": "uuid",
+        "name": "Team Centro",
+        "code": "TEAMCENTRO",
+        "timezone": "Asia/Kolkata"
+      }
+    }
+  }
+}
+```
+
+The login response `user.company` has `id`, `name`, `code`, and `timezone`. Platform admin has `user.company: null`. Keep `accessToken` in memory. Do not store the refresh token in JavaScript.
+
+### Platform admin login
+
+```http
+POST /api/v1/auth/login
+```
+
+```json
+{
+  "email": "platform@teamcentro.local",
+  "password": "Platform@12345"
+}
+```
+
+No `companyCode`. No query.
+
+### First admin of a new company
+
+Creating a company also creates its first `ADMIN` with a temporary password. That admin can log in, but cannot open company screens yet.
+
+1. Platform admin creates the company with `POST /companies`.
+2. First admin logs in with that company's `companyCode`, email, and the temporary password from the create form.
+3. Login succeeds, and `user.mustChangePassword` is `true`.
+4. Any later call such as `GET /companies/me` or `GET /organization/departments` returns:
+
+```json
+{
+  "success": false,
+  "message": "Change your temporary password to continue",
+  "code": "PASSWORD_CHANGE_REQUIRED"
+}
+```
+
+5. Frontend opens the change-password screen. Until the password is replaced, only `/auth/me`, `/auth/change-password`, `/auth/refresh`, and `/auth/logout` work.
+6. After password change, every session of that user ends. Login again with the new password.
+7. Then `GET /companies/me` works, and the admin can create departments, designations, employees, and shifts.
+
+The same temporary-password rule applies to every login created by an admin: first company admin, `POST /users`, employee login, and password reset.
+
+### Current user
+
+```http
+GET /api/v1/auth/me
+Authorization: Bearer <accessToken>
+```
+
+No query or body. Works while `mustChangePassword` is still `true`. Use this to decide whether to show the change-password screen.
+
+### Change password
+
+```http
+POST /api/v1/auth/change-password
+Authorization: Bearer <accessToken>
+```
+
+```json
+{
+  "currentPassword": "CompanyAdmin@123",
+  "newPassword": "NewAdmin@123"
+}
+```
+
+No query. `newPassword` must be 8-72 characters, with upper case, lower case, and a number, and must differ from `currentPassword`. Wrong current password returns `422` on `currentPassword`. Success `200`:
+
+```json
+{
+  "success": true,
+  "message": "Password changed successfully. Please login again.",
+  "data": null
+}
+```
+
+The refresh cookie is cleared. Send the user to login. Do not reuse the old access token.
+
+If the temporary password expires before it is changed, login returns `403` `TEMPORARY_PASSWORD_EXPIRED`. An admin must reset the password.
+
+### Refresh and logout
+
+```http
+POST /api/v1/auth/refresh
+```
+
+No body and no query. Send cookies. Success returns a new `accessToken` and user.
+
+```http
+POST /api/v1/auth/logout
+```
+
+No body and no query. Clears the cookie and ends that login.
+
+### Current company
+
+```http
+GET /api/v1/companies/me
+Authorization: Bearer <company-accessToken>
+```
+
+No query or body. Needs a company login after the temporary password is changed. Platform admin receives `403`.
 
 ```json
 {
@@ -192,12 +338,9 @@ The login response `user.company` has `id`, `name`, `code`, and `timezone`. Plat
 
 These need a platform-admin login. A company admin receives `403`.
 
-| Method | URL | Who | Query or body |
-|---|---|---|---|
-| GET | `/companies` | PLATFORM_ADMIN | Optional query: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder` |
-| POST | `/companies` | PLATFORM_ADMIN | Body: `name`, `code`, optional `timezone`, and `admin` |
-| GET | `/companies/:id` | PLATFORM_ADMIN | Path company UUID. No body |
-| PATCH | `/companies/:id` | PLATFORM_ADMIN | Body: any of `name`, `timezone`, `isActive` |
+`GET /companies`
+
+Query, all optional: `page`, `pageSize`, `search`, `isActive`, `sortBy` (`name`, `code`, `createdAt`, `updatedAt`), `sortOrder` (`asc`, `desc`). No body.
 
 `POST /companies`
 
@@ -215,7 +358,11 @@ These need a platform-admin login. A company admin receives `403`.
 }
 ```
 
-Success `201` returns `company` and `admin`. The first admin has `mustChangePassword: true`. Creating a company also creates default leave types `CL`, `SL`, `EL`, and `LWP`. Duplicate `code` returns `409`. Invalid timezone returns `422`.
+No query. Success `201` returns `company` and `admin`. The first admin has `mustChangePassword: true`. Creating a company also creates default leave types `CL`, `SL`, `EL`, and `LWP`. Duplicate `code` returns `409`. Invalid timezone or weak admin password returns `422`. Give the first admin the company code, email, and temporary password. They must change that password before using the product.
+
+`GET /companies/:id`
+
+Path company UUID. No query or body.
 
 `PATCH /companies/:id`
 
@@ -223,7 +370,7 @@ Success `201` returns `company` and `admin`. The first admin has `mustChangePass
 { "isActive": false }
 ```
 
-After deactivate, that company's logins return `403`. Company `code` cannot be changed.
+No query. Body may also send `name` or `timezone`. After deactivate, that company's logins return `403`. Company `code` cannot be changed.
 
 ## Designations
 
@@ -883,7 +1030,7 @@ The range can be at most 93 days. `meta` also returns the `from` and `to` that w
 ### Attendance object
 
 ```json
-{
+{  
   "id": "uuid",
   "date": "2026-12-28",
   "status": "PRESENT",
@@ -1584,6 +1731,9 @@ Only `ADMIN` can reopen. `HR` receives `403`. After reopen the month is writable
 | Reopen without a reason, or a reason shorter than 5 characters | `422` |
 | Company login without `companyCode` | `401` |
 | Inactive company login | `403` |
+| Temporary password still pending | `403` `PASSWORD_CHANGE_REQUIRED` |
+| Temporary password expired | `403` `TEMPORARY_PASSWORD_EXPIRED` |
+| Wrong current password on change-password | `422` |
 | Platform admin calls `/employees` or another company API | `403` |
 | Company admin calls `GET /companies` | `403` |
 | Read another company's department, employee, or other record | `404` |
@@ -1593,19 +1743,20 @@ Only `ADMIN` can reopen. `HR` receives `403`. After reopen the month is writable
 ## Suggested screens
 
 1. Company login form with `companyCode`, email, and password. Platform admin login without `companyCode`.
-2. Designations table with search, active filter, create, edit, and deactivate.
-3. Employee form with department, designation, and reporting-manager dropdowns loaded from the active lists.
-4. Optional login section on the employee form: role and temporary password.
-5. Employee table with search and filters for department, designation, and active status.
-6. Employee detail with a button to create a login when `user` is `null`.
-7. Shifts table with create, edit, and deactivate.
-8. Shift section on the employee detail: current shift, assign or change shift, and history.
-9. Punches table with employee and date filters, plus a test-punch form for ADMIN and HR.
-10. Attendance table with date, department, employee, and status filters, and a calculate button.
-11. Monthly attendance summary.
-12. Correction actions on a punch or attendance day: add missing punch, ignore, restore. Show the reason and before/after status.
-13. My attendance page for employees, with their correction history.
-14. Leave type and yearly balance screens for ADMIN and HR.
-15. Leave request list with approve, reject, and cancel. Employee apply-leave form and own request list.
-16. Month close screen for ADMIN and HR: year list, blocker counts, close, and ADMIN reopen with a reason.
-17. Platform admin company list and create-company form.
+2. Change-password screen when `mustChangePassword` is true or any API returns `PASSWORD_CHANGE_REQUIRED`. After success, send the user back to login.
+3. Platform admin company list, create-company form, and deactivate action.
+4. Designations table with search, active filter, create, edit, and deactivate.
+5. Employee form with department, designation, and reporting-manager dropdowns loaded from the active lists.
+6. Optional login section on the employee form: role and temporary password.
+7. Employee table with search and filters for department, designation, and active status.
+8. Employee detail with a button to create a login when `user` is `null`.
+9. Shifts table with create, edit, and deactivate.
+10. Shift section on the employee detail: current shift, assign or change shift, and history.
+11. Punches table with employee and date filters, plus a test-punch form for ADMIN and HR.
+12. Attendance table with date, department, employee, and status filters, and a calculate button.
+13. Monthly attendance summary.
+14. Correction actions on a punch or attendance day: add missing punch, ignore, restore. Show the reason and before/after status.
+15. My attendance page for employees, with their correction history.
+16. Leave type and yearly balance screens for ADMIN and HR.
+17. Leave request list with approve, reject, and cancel. Employee apply-leave form and own request list.
+18. Month close screen for ADMIN and HR: year list, blocker counts, close, and ADMIN reopen with a reason.
