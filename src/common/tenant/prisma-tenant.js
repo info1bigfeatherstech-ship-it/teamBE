@@ -20,6 +20,13 @@ const TENANT_MODELS = new Set([
   'LeaveRequest',
   'AttendanceMonth',
   'CompanySetting',
+  'TaskProject',
+  'Task',
+  'TaskAssignee',
+  'TaskChecklistItem',
+  'TaskComment',
+  'TaskProof',
+  'TaskActivity',
 ]);
 
 const WHERE_OPERATIONS = new Set([

@@ -6,7 +6,7 @@ const { requireCompany } = require('../../../common/middleware/company.middlewar
 const { getSettingsSchema, updateSettingsSchema } = require('../validators/settings.validator');
 
 const router = Router();
-const canRead = authorize('ADMIN', 'HR', 'MANAGER', 'EMPLOYEE');
+const canRead = authorize('ADMIN', 'HR', 'MANAGER', 'TEAM_LEAD', 'EMPLOYEE');
 const canWrite = authorize('ADMIN', 'HR');
 
 router.get('/status', settingsController.getStatus);

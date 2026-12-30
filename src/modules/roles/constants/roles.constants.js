@@ -6,11 +6,16 @@ const SYSTEM_ROLE_CODES = {
   ADMIN: 'ADMIN',
   HR: 'HR',
   MANAGER: 'MANAGER',
+  TEAM_LEAD: 'TEAM_LEAD',
   EMPLOYEE: 'EMPLOYEE',
 };
 
 /** Roles HR may give to an employee login. Every other role is managed only by ADMIN. */
-const HR_ASSIGNABLE_ROLE_CODES = [SYSTEM_ROLE_CODES.EMPLOYEE, SYSTEM_ROLE_CODES.MANAGER];
+const HR_ASSIGNABLE_ROLE_CODES = [
+  SYSTEM_ROLE_CODES.EMPLOYEE,
+  SYSTEM_ROLE_CODES.TEAM_LEAD,
+  SYSTEM_ROLE_CODES.MANAGER,
+];
 
 const SORTABLE_FIELDS = ['name', 'code', 'createdAt', 'updatedAt'];
 const SORT_ORDERS = ['asc', 'desc'];

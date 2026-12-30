@@ -32,6 +32,11 @@ const SYSTEM_ROLES = [
     description: 'Team approvals and reporting',
   },
   {
+    name: 'Team Lead',
+    code: 'TEAM_LEAD',
+    description: 'Assigns and tracks tasks for direct reports',
+  },
+  {
     name: 'Employee',
     code: 'EMPLOYEE',
     description: 'Self-service access',

@@ -103,12 +103,23 @@ describe('Tenant isolation', () => {
     assert.equal(employee.status, 201, JSON.stringify(employee.body));
     assert.equal(leaveType.status, 201, JSON.stringify(leaveType.body));
 
+    const task = await request(app)
+      .post('/api/v1/tasks')
+      .set(authHeader(other.token))
+      .send({
+        title: 'Other company task',
+        assignScope: 'USERS',
+        assigneeIds: [employee.body.data.id],
+      });
+    assert.equal(task.status, 201, JSON.stringify(task.body));
+
     fixtures = {
       department: department.body.data,
       designation: designation.body.data,
       shift: shift.body.data,
       employee: employee.body.data,
       leaveType: leaveType.body.data,
+      task: task.body.data,
     };
   });
 
@@ -127,6 +138,13 @@ describe('Tenant isolation', () => {
       const userIds = users.map((user) => user.id);
       await prisma.leaveBalance.deleteMany({ where: { employeeId: { in: employeeIds } } });
       await prisma.employeeShiftAssignment.deleteMany({ where: { employeeId: { in: employeeIds } } });
+      await prisma.taskActivity.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.taskProof.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.taskComment.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.taskChecklistItem.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.taskAssignee.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.task.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.taskProject.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.employee.deleteMany({ where: { id: { in: employeeIds } } });
       await prisma.shift.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.department.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
@@ -148,6 +166,7 @@ describe('Tenant isolation', () => {
       `/api/v1/shifts/${fixtures.shift.id}`,
       `/api/v1/employees/${fixtures.employee.id}`,
       `/api/v1/leaves/types/${fixtures.leaveType.id}`,
+      `/api/v1/tasks/${fixtures.task.id}`,
     ];
 
     for (const path of paths) {
@@ -205,6 +224,11 @@ describe('Tenant isolation', () => {
       prisma.$queryRaw`SELECT id FROM departments WHERE id = ${fixtures.department.id}::uuid`
     );
     assert.equal(hidden.length, 0);
+
+    const hiddenTasks = await runWithTenant({ companyId: teamCompany.id }, async () =>
+      prisma.$queryRaw`SELECT id FROM tasks WHERE id = ${fixtures.task.id}::uuid`
+    );
+    assert.equal(hiddenTasks.length, 0);
   });
 
   it('rejects a cross-company department foreign key at the database', async () => {

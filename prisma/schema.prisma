@@ -30,6 +30,13 @@ model Company {
   leaveRequests LeaveRequest[]
   attendanceMonths AttendanceMonth[]
   settings    CompanySetting?
+  taskProjects TaskProject[]
+  tasks       Task[]
+  taskAssignees TaskAssignee[]
+  taskChecklistItems TaskChecklistItem[]
+  taskComments TaskComment[]
+  taskProofs  TaskProof[]
+  taskActivities TaskActivity[]
 
   @@index([isActive])
   @@map("companies")
@@ -126,6 +133,13 @@ model User {
   cancelledLeaveRequests     LeaveRequest[]    @relation("LeaveCancelledBy")
   closedAttendanceMonths     AttendanceMonth[] @relation("AttendanceMonthClosedBy")
   reopenedAttendanceMonths   AttendanceMonth[] @relation("AttendanceMonthReopenedBy")
+  createdTaskProjects        TaskProject[]     @relation("TaskProjectCreatedBy")
+  createdTasks               Task[]            @relation("TaskCreatedBy")
+  cancelledTasks             Task[]            @relation("TaskCancelledBy")
+  createdTaskChecklistItems  TaskChecklistItem[] @relation("TaskChecklistCreatedBy")
+  createdTaskComments        TaskComment[]     @relation("TaskCommentCreatedBy")
+  createdTaskProofs          TaskProof[]       @relation("TaskProofCreatedBy")
+  taskActivities             TaskActivity[]    @relation("TaskActivityActor")
 
   @@unique([companyId, id])
   @@index([companyId])
@@ -214,6 +228,8 @@ model Employee {
   punchCorrections   PunchCorrection[]
   leaveBalances      LeaveBalance[]
   leaveRequests      LeaveRequest[]
+  createdTasks       Task[]            @relation("TaskCreatedByEmployee")
+  taskAssignments    TaskAssignee[]
 
   @@unique([companyId, employeeCode])
   @@unique([companyId, email])
@@ -588,4 +604,178 @@ model RefreshToken {
   @@index([userId])
   @@index([expiresAt])
   @@map("refresh_tokens")
+}
+
+enum TaskStatus {
+  TODO
+  IN_PROGRESS
+  BLOCKED
+  DONE
+  CANCELLED
+}
+
+enum TaskPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum TaskAssignScope {
+  PERSONAL
+  USERS
+  TEAM
+  DEPARTMENT
+}
+
+/// Optional project or list that groups tasks. Tasks can also exist without a project.
+model TaskProject {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyId       String   @map("company_id") @db.Uuid
+  company         Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  name            String   @db.VarChar(120)
+  description     String?  @db.VarChar(500)
+  isActive        Boolean  @default(true) @map("is_active")
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  createdBy       User     @relation("TaskProjectCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+  tasks           Task[]
+
+  @@unique([companyId, id])
+  @@index([companyId])
+  @@index([isActive])
+  @@map("task_projects")
+}
+
+/// One work item. Assignees keep their own status and progress.
+model Task {
+  id                   String          @id @default(uuid()) @db.Uuid
+  companyId            String          @map("company_id") @db.Uuid
+  company              Company         @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  projectId            String?         @map("project_id") @db.Uuid
+  project              TaskProject?    @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  title                String          @db.VarChar(160)
+  description          String?         @db.VarChar(4000)
+  status               TaskStatus      @default(TODO)
+  priority             TaskPriority    @default(MEDIUM)
+  assignScope          TaskAssignScope @default(USERS) @map("assign_scope")
+  startDate            DateTime?       @map("start_date") @db.Date
+  dueDate              DateTime?       @map("due_date") @db.Date
+  createdByUserId      String          @map("created_by_user_id") @db.Uuid
+  createdBy            User            @relation("TaskCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdByEmployeeId  String?         @map("created_by_employee_id") @db.Uuid
+  createdByEmployee    Employee?       @relation("TaskCreatedByEmployee", fields: [createdByEmployeeId], references: [id], onDelete: Restrict)
+  cancelledByUserId    String?         @map("cancelled_by_user_id") @db.Uuid
+  cancelledBy          User?           @relation("TaskCancelledBy", fields: [cancelledByUserId], references: [id], onDelete: Restrict)
+  cancelledAt          DateTime?       @map("cancelled_at") @db.Timestamptz(3)
+  createdAt            DateTime        @default(now()) @map("created_at")
+  updatedAt            DateTime        @updatedAt @map("updated_at")
+  assignees            TaskAssignee[]
+  checklistItems       TaskChecklistItem[]
+  comments             TaskComment[]
+  proofs               TaskProof[]
+  activities           TaskActivity[]
+
+  @@unique([companyId, id])
+  @@index([companyId])
+  @@index([projectId])
+  @@index([status, dueDate])
+  @@index([createdByUserId])
+  @@index([createdByEmployeeId])
+  @@map("tasks")
+}
+
+model TaskAssignee {
+  id               String     @id @default(uuid()) @db.Uuid
+  companyId        String     @map("company_id") @db.Uuid
+  company          Company    @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  taskId           String     @map("task_id") @db.Uuid
+  task             Task       @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  employeeId       String     @map("employee_id") @db.Uuid
+  employee         Employee   @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  status           TaskStatus @default(TODO)
+  progressPercent  Int        @default(0) @map("progress_percent")
+  createdAt        DateTime   @default(now()) @map("created_at")
+  updatedAt        DateTime   @updatedAt @map("updated_at")
+
+  @@unique([taskId, employeeId])
+  @@unique([companyId, id])
+  @@index([companyId])
+  @@index([employeeId, status])
+  @@map("task_assignees")
+}
+
+model TaskChecklistItem {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyId       String   @map("company_id") @db.Uuid
+  company         Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  taskId          String   @map("task_id") @db.Uuid
+  task            Task     @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  title           String   @db.VarChar(200)
+  isDone          Boolean  @default(false) @map("is_done")
+  sortOrder       Int      @default(0) @map("sort_order")
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  createdBy       User     @relation("TaskChecklistCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@unique([companyId, id])
+  @@index([companyId])
+  @@index([taskId, sortOrder])
+  @@map("task_checklist_items")
+}
+
+model TaskComment {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyId       String   @map("company_id") @db.Uuid
+  company         Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  taskId          String   @map("task_id") @db.Uuid
+  task            Task     @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  body            String   @db.VarChar(2000)
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  createdBy       User     @relation("TaskCommentCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdAt       DateTime @default(now()) @map("created_at")
+  updatedAt       DateTime @updatedAt @map("updated_at")
+
+  @@unique([companyId, id])
+  @@index([companyId])
+  @@index([taskId, createdAt])
+  @@map("task_comments")
+}
+
+model TaskProof {
+  id              String   @id @default(uuid()) @db.Uuid
+  companyId       String   @map("company_id") @db.Uuid
+  company         Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  taskId          String   @map("task_id") @db.Uuid
+  task            Task     @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  url             String   @db.VarChar(1000)
+  label           String?  @db.VarChar(160)
+  createdByUserId String   @map("created_by_user_id") @db.Uuid
+  createdBy       User     @relation("TaskProofCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdAt       DateTime @default(now()) @map("created_at")
+
+  @@unique([companyId, id])
+  @@index([companyId])
+  @@index([taskId, createdAt])
+  @@map("task_proofs")
+}
+
+model TaskActivity {
+  id          String   @id @default(uuid()) @db.Uuid
+  companyId   String   @map("company_id") @db.Uuid
+  company     Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  taskId      String   @map("task_id") @db.Uuid
+  task        Task     @relation(fields: [taskId], references: [id], onDelete: Restrict)
+  actorUserId String   @map("actor_user_id") @db.Uuid
+  actor       User     @relation("TaskActivityActor", fields: [actorUserId], references: [id], onDelete: Restrict)
+  action      String   @db.VarChar(40)
+  detail      String?  @db.VarChar(500)
+  createdAt   DateTime @default(now()) @map("created_at")
+
+  @@unique([companyId, id])
+  @@index([companyId])
+  @@index([taskId, createdAt])
+  @@map("task_activity")
 }

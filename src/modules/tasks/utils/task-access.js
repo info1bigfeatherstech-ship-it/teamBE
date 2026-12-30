@@ -1,0 +1,29 @@
+const { SYSTEM_ROLE_CODES } = require('../../roles/constants/roles.constants');
+
+const COMPANY_WIDE_ROLES = [SYSTEM_ROLE_CODES.ADMIN, SYSTEM_ROLE_CODES.HR];
+const TEAM_ASSIGN_ROLES = [SYSTEM_ROLE_CODES.MANAGER, SYSTEM_ROLE_CODES.TEAM_LEAD];
+
+function isCompanyWide(actor) {
+  return COMPANY_WIDE_ROLES.includes(actor?.roleCode);
+}
+
+function canAssignOthers(actor) {
+  return isCompanyWide(actor) || TEAM_ASSIGN_ROLES.includes(actor?.roleCode);
+}
+
+function canAssignDepartment(actor) {
+  return isCompanyWide(actor);
+}
+
+function canManageProjects(actor) {
+  return canAssignOthers(actor);
+}
+
+module.exports = {
+  COMPANY_WIDE_ROLES,
+  TEAM_ASSIGN_ROLES,
+  isCompanyWide,
+  canAssignOthers,
+  canAssignDepartment,
+  canManageProjects,
+};

@@ -1,6 +1,6 @@
 # Team Centro API for Frontend
 
-Frontend and developer handoff for Auth, Companies, Settings, Designations, Employees, Shifts, Punches, Attendance, Corrections, Leaves, and Months. This file is the API contract for the current backend. Keep it with the product so a later developer can implement the same screens without reading the source.
+Frontend and developer handoff for Auth, Companies, Settings, Designations, Employees, Shifts, Punches, Attendance, Corrections, Leaves, Months, and Tasks. This file is the API contract for the current backend. Keep it with the product so a later developer can implement the same screens without reading the source.
 
 Base URL: `http://localhost:4001/api/v1`
 
@@ -27,7 +27,10 @@ CORS currently allows `http://localhost:5173`. Another frontend origin must be a
 |---|---|---|
 | Company | One tenant of the product | `TEAMCENTRO` |
 | Company settings | That company's attendance, leave, payroll-day, and timezone rules | Full day 75%, short leave off, calendar payroll days |
-| Role | What the person can do after login | `ADMIN`, `HR`, `MANAGER`, `EMPLOYEE` |
+| Role | What the person can do after login | `ADMIN`, `HR`, `MANAGER`, `TEAM_LEAD`, `EMPLOYEE` |
+| Task project | Optional group for related tasks | Client demo |
+| Task | One work item. A project is optional | Prepare the client demo |
+| Task assignee | One person on a task, with their own status and percent | `IN_PROGRESS`, 40% |
 | Department | Which part of the company | Sales |
 | Designation | Job title | Sales Manager |
 | User | Login account: email, password, role | `rahul@teamcentro.local` |
@@ -47,30 +50,34 @@ An employee can exist without a login. Create an employee's login with the emplo
 
 ## Permissions
 
-| API | ADMIN | HR | MANAGER | EMPLOYEE |
-|---|---|---|---|---|
-| Read departments, designations, employees | Yes | Yes | Yes | No |
-| Create, update, deactivate them | Yes | Yes | No | No |
-| Read shifts, punches, attendance, corrections | Yes | Yes | Yes | No |
-| Manage shifts, record punches, calculate attendance, correct punches | Yes | Yes | No | No |
-| Read leave types | Yes | Yes | Yes | Yes |
-| Manage leave types, balances, and requests for others | Yes | Yes | No | No |
-| Read leave requests and balances | Yes | Yes | Yes | No |
-| Approve or reject a direct report's leave | Yes | Yes | Yes | No |
-| Approve or reject own leave | No | No | No | No |
-| Give an employee login the `EMPLOYEE` or `MANAGER` role | Yes | Yes | No | No |
-| Give an employee login `ADMIN`, `HR`, or a custom role | Yes | No | No | No |
-| Link an existing user to an employee | Yes | No | No | No |
-| Manage `/users` | Yes | No | No | No |
-| Read own attendance with `/attendance/me` | Yes | Yes | Yes | Yes |
-| Read own corrections with `/corrections/me` | Yes | Yes | Yes | Yes |
-| Apply, view, and cancel own pending leave with `/leaves/me` | Yes | Yes | Yes | Yes |
-| Read months and close an ended month | Yes | Yes | No | No |
-| Reopen a closed month | Yes | No | No | No |
-| Read own company with `/companies/me` | Yes | Yes | Yes | Yes |
-| Create, list, or update companies | No | No | No | No |
-| Read own company settings | Yes | Yes | Yes | Yes |
-| Update own company settings | Yes | Yes | No | No |
+| API | ADMIN | HR | MANAGER | TEAM_LEAD | EMPLOYEE |
+|---|---|---|---|---|---|
+| Read departments, designations, employees | Yes | Yes | Yes | No | No |
+| Create, update, deactivate them | Yes | Yes | No | No | No |
+| Read shifts, punches, attendance, corrections | Yes | Yes | Yes | No | No |
+| Manage shifts, record punches, calculate attendance, correct punches | Yes | Yes | No | No | No |
+| Read leave types | Yes | Yes | Yes | Yes | Yes |
+| Manage leave types, balances, and requests for others | Yes | Yes | No | No | No |
+| Read leave requests and balances | Yes | Yes | Yes | No | No |
+| Approve or reject a direct report's leave | Yes | Yes | Yes | No | No |
+| Approve or reject own leave | No | No | No | No | No |
+| Give an employee login the `EMPLOYEE`, `TEAM_LEAD`, or `MANAGER` role | Yes | Yes | No | No | No |
+| Give an employee login `ADMIN`, `HR`, or a custom role | Yes | No | No | No | No |
+| Link an existing user to an employee | Yes | No | No | No | No |
+| Manage `/users` | Yes | No | No | No | No |
+| Read own attendance with `/attendance/me` | Yes | Yes | Yes | Yes | Yes |
+| Read own corrections with `/corrections/me` | Yes | Yes | Yes | Yes | Yes |
+| Apply, view, and cancel own pending leave with `/leaves/me` | Yes | Yes | Yes | Yes | Yes |
+| Read months and close an ended month | Yes | Yes | No | No | No |
+| Reopen a closed month | Yes | No | No | No | No |
+| Read own company with `/companies/me` | Yes | Yes | Yes | Yes | Yes |
+| Create, list, or update companies | No | No | No | No | No |
+| Read own company settings | Yes | Yes | Yes | Yes | Yes |
+| Update own company settings | Yes | Yes | No | No | No |
+| Create a personal task when the login is linked to an employee | Yes | Yes | Yes | Yes | Yes |
+| Assign a task to other people or a team | Yes | Yes | Yes | Yes | No |
+| Assign a whole department | Yes | Yes | No | No | No |
+| Read every company task | Yes | Yes | No | No | No |
 
 Company APIs above are for a company login. `PLATFORM_ADMIN` creates and manages companies, and receives `403` on company business APIs such as `/employees`.
 
@@ -147,8 +154,9 @@ If a call returns `403` with `code: "PASSWORD_CHANGE_REQUIRED"`, open the change
 10. Punch screen: view punches. Until machines are connected, ADMIN or HR can record test punches.
 11. Attendance screen: view daily attendance and the monthly summary.
 12. Correction screen: ADMIN or HR adds a missing punch, ignores a wrong punch, or restores an ignored punch. Reason is required.
-13. Employee self-service: show `/attendance/me`, `/attendance/me/summary`, `/corrections/me`, `/leaves/me`, and `/leaves/me/balances`.
+13. Employee self-service: show `/attendance/me`, `/attendance/me/summary`, `/corrections/me`, `/leaves/me`, and `/leaves/me/balances`. `TEAM_LEAD` uses the same self-service calls.
 14. Leave screen: allocate yearly paid balances, then approve or reject pending requests. Approved leave updates attendance.
+15. Tasks screen: list visible tasks, create a personal or assigned task, update own progress, and add checklist items, comments, and proof links. Load assignees from `GET /tasks/assignees` and projects from `GET /tasks/projects`.
 
 Dropdown calls:
 
@@ -161,8 +169,10 @@ Dropdown calls:
 | Shift | `GET /shifts?isActive=true&pageSize=100` |
 | Leave type | `GET /leaves/types?isActive=true&pageSize=100` |
 | User to link, for ADMIN | `GET /users?linked=false&isActive=true&search=<employee-email>` |
+| Task assignee | `GET /tasks/assignees` |
+| Task project | `GET /tasks/projects?isActive=true&pageSize=100` |
 
-`GET /roles` returns every role to ADMIN and only `EMPLOYEE` and `MANAGER` to HR. For HR, `GET /roles/:id` returns `404` for any other role. Only ADMIN can call `/users` and `/roles` write APIs. Creating an employee login does not use `/users`; it uses the employee API.
+`GET /roles` returns every role to ADMIN and only `EMPLOYEE`, `TEAM_LEAD`, and `MANAGER` to HR. For HR, `GET /roles/:id` returns `404` for any other role. Only ADMIN can call `/users` and `/roles` write APIs. Creating an employee login does not use `/users`; it uses the employee API.
 
 ## Login and company
 
@@ -505,7 +515,7 @@ The login uses the employee email. The password is temporary. The response never
 
 | Login field | Required | Rule |
 |---|---|---|
-| `roleId` | No | Active role. Defaults to the `EMPLOYEE` role. HR can send only `EMPLOYEE` or `MANAGER`; any other role returns `403` |
+| `roleId` | No | Active role. Defaults to the `EMPLOYEE` role. HR can send only `EMPLOYEE`, `TEAM_LEAD`, or `MANAGER`; any other role returns `403` |
 | `password` | Yes | 8-72 characters with uppercase, lowercase, and a number |
 
 ### Create a login later
@@ -523,13 +533,13 @@ The same login fields apply. Success: `201`. If the employee already has a login
 
 ### Protected employee logins
 
-When an employee's linked login has a role other than `EMPLOYEE` or `MANAGER`, only ADMIN can:
+When an employee's linked login has a role other than `EMPLOYEE`, `TEAM_LEAD`, or `MANAGER`, only ADMIN can:
 
 - change that employee's `email`
 - deactivate that employee with `DELETE /employees/:id`
 - reactivate that employee
 
-HR receives `403` for these actions. HR can still edit the other employee fields, such as phone, department, and designation. Sending the unchanged `email` is accepted. Hide or disable these actions for HR when `employee.user.role.code` is not `EMPLOYEE` or `MANAGER`.
+HR receives `403` for these actions. HR can still edit the other employee fields, such as phone, department, and designation. Sending the unchanged `email` is accepted. Hide or disable these actions for HR when `employee.user.role.code` is not `EMPLOYEE`, `TEAM_LEAD`, or `MANAGER`.
 
 ### Link an existing user
 
@@ -1843,9 +1853,221 @@ No query. Send at least one field.
 | `leaveHourlyMaxHours` | Greater than 0 and at most 12. Default 4 |
 | `payrollDayBasis` | `CALENDAR` or `WORKING`. Stored now for later payroll. Payroll is not started in this slice |
 
-`PLATFORM_ADMIN` receives `403` on `/settings`. `MANAGER` and `EMPLOYEE` can read settings and receive `403` on `PATCH`. Another company's settings are never returned; each login reads only its own row.
+`PLATFORM_ADMIN` receives `403` on `/settings`. `MANAGER`, `TEAM_LEAD`, and `EMPLOYEE` can read settings and receive `403` on `PATCH`. Another company's settings are never returned; each login reads only its own row.
 
 Default values for a new company come from `ATTENDANCE_FULL_DAY_PERCENT` and `ATTENDANCE_HALF_DAY_PERCENT` when those env values are set. After the company exists, attendance uses the saved company rules, not the env values. Short-day, short-leave, and hourly-leave switches stay off until the company turns them on.
+
+## Tasks
+
+Tasks are company work items. A project is optional. One task can have many assignees, and each assignee keeps their own status and percent. `GET /tasks/status` is public. Every other tasks call needs `Authorization: Bearer <accessToken>` and a company login.
+
+`TEAM_LEAD` is a tasks-only role. It can assign direct reports. It does not get manager leave, attendance, employee, or punch authority. A typical chain is Employee → `TEAM_LEAD` → `MANAGER`. Each employee still has one `reportingManagerId`.
+
+### Who can see and assign
+
+| Role | See | Assign |
+|---|---|---|
+| ADMIN, HR | Every task in the company | Anyone in the company, a team, or a department |
+| MANAGER | Own tasks, assigned tasks, and tasks created or assigned in their reporting chain | Themselves and anyone in that chain, including a team lead's reports |
+| TEAM_LEAD | Own tasks, assigned tasks, and direct-report tasks | Themselves and direct reports |
+| EMPLOYEE | Personal tasks and tasks assigned to them | Only themselves |
+
+Another manager cannot see a different manager's tasks. A hidden task id returns `404`, including an id from another company. Department assign is only for `ADMIN` and `HR`. An employee can create a personal task and cannot assign anyone else.
+
+`GET /tasks/assignees` returns the people the login is allowed to assign. Use that list on the assign form.
+
+Statuses are `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`, and `CANCELLED`. The task status is derived from the assignees. If any assignee is `BLOCKED`, the task is `BLOCKED`. If every assignee is `DONE`, the task is `DONE`. `progressPercent` on the task is the average of assignee percents. Proof links are allowed only while that assignee, or the task, is `IN_PROGRESS`, `BLOCKED`, or `DONE`. Proof URLs must be `http` or `https`.
+
+### Endpoints
+
+| Method | URL | Who | Query or body |
+|---|---|---|---|
+| GET | `/tasks/status` | Public | None |
+| GET | `/tasks/projects` | Company login | Optional: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder` |
+| POST | `/tasks/projects` | ADMIN, HR, MANAGER, TEAM_LEAD | Body: `name`, optional `description` |
+| GET | `/tasks/projects/:id` | Company login | Path: project id |
+| PATCH | `/tasks/projects/:id` | ADMIN, HR, or the creator | Body: any of `name`, `description`, `isActive` |
+| DELETE | `/tasks/projects/:id` | ADMIN, HR, or the creator | Path: project id. Deactivates the project |
+| GET | `/tasks/assignees` | Company login | None |
+| GET | `/tasks/me` | Linked employee | Same filters as `GET /tasks` |
+| GET | `/tasks/team` | ADMIN, HR, MANAGER, TEAM_LEAD | Same filters as `GET /tasks` |
+| POST | `/tasks` | Company login | Body: `title`, optional description, project, dates, priority, and assignment fields |
+| GET | `/tasks` | Company login | Optional: `page`, `pageSize`, `search`, `status`, `priority`, `assigneeId`, `projectId`, `departmentId`, `dueFrom`, `dueTo`, `overdue`, `sortBy`, `sortOrder` |
+| GET | `/tasks/:id` | Company login who can see the task | Path: task id |
+| PATCH | `/tasks/:id` | ADMIN, HR, creator, or the creator's manager | Body: any of `title`, `description`, `projectId`, `priority`, `startDate`, `dueDate` |
+| POST | `/tasks/:id/cancel` | Same as update, or the personal-task creator | Path: task id |
+| PATCH | `/tasks/:id/progress` | The logged-in assignee | Body: `status` and/or `progressPercent` |
+| POST | `/tasks/:id/assignees` | Same as update | Body: `employeeId` |
+| DELETE | `/tasks/:id/assignees/:employeeId` | Same as update | Path: task id and employee id |
+| POST | `/tasks/:id/checklist` | Assignee, creator, ADMIN, or HR | Body: `title` |
+| PATCH | `/tasks/:id/checklist/:itemId` | Same as checklist create | Body: `title` and/or `isDone` |
+| POST | `/tasks/:id/comments` | Anyone who can see the task | Body: `body` |
+| POST | `/tasks/:id/proofs` | Assignee, creator, ADMIN, or HR | Body: `url`, optional `label` |
+| DELETE | `/tasks/:id/proofs/:proofId` | Proof creator, or someone who can update the task | Path: task id and proof id |
+| GET | `/tasks/:id/activity` | Anyone who can see the task | Path: task id |
+
+Create assignment fields:
+
+| Field | Rule |
+|---|---|
+| `assignScope` | `PERSONAL`, `USERS`, `TEAM`, or `DEPARTMENT`. Omit it and send `assigneeIds` to use `USERS`. Omit both for a personal task |
+| `assigneeIds` | Required for `USERS`. 1-50 unique employee ids. Each id must be in the caller's assign scope |
+| `departmentId` | Required for `DEPARTMENT`. Only ADMIN or HR |
+| `projectId` | Optional. Must be an active project in this company |
+| `startDate`, `dueDate` | Optional `YYYY-MM-DD`. `dueDate` cannot be before `startDate` |
+| `priority` | `LOW`, `MEDIUM`, `HIGH`, or `URGENT`. Default `MEDIUM` |
+
+### Create a personal task
+
+`POST /tasks`
+
+```json
+{
+  "title": "Prepare weekly notes",
+  "assignScope": "PERSONAL",
+  "dueDate": "2026-12-31"
+}
+```
+
+Success: `201`. The task is assigned to the logged-in employee.
+
+### Create a project, then assign a team lead and members
+
+`POST /tasks/projects`
+
+```json
+{
+  "name": "Client demo",
+  "description": "December client work"
+}
+```
+
+`POST /tasks`
+
+```json
+{
+  "title": "Prepare client demo",
+  "projectId": "project-uuid",
+  "assignScope": "USERS",
+  "assigneeIds": ["team-lead-uuid", "employee-uuid", "peer-uuid"],
+  "priority": "HIGH",
+  "dueDate": "2026-12-31"
+}
+```
+
+A manager can put the team lead and the team on the same task and then read each person's progress from `GET /tasks/:id`.
+
+### Assign a team or a department
+
+Team, for a manager or team lead:
+
+```json
+{
+  "title": "Close this week's follow-ups",
+  "assignScope": "TEAM"
+}
+```
+
+A manager's team is the full reporting chain. A team lead's team is direct reports only.
+
+Department, ADMIN or HR only:
+
+```json
+{
+  "title": "Read the leave policy",
+  "assignScope": "DEPARTMENT",
+  "departmentId": "department-uuid"
+}
+```
+
+A manager, team lead, or employee who sends `DEPARTMENT` receives `403`.
+
+### Update own progress and add a proof
+
+`PATCH /tasks/:id/progress`
+
+```json
+{
+  "status": "IN_PROGRESS",
+  "progressPercent": 40
+}
+```
+
+Only an assignee can call this. `DONE` stores 100. `TODO` stores 0. Send `progressPercent` alone to move a `TODO` assignee into `IN_PROGRESS`.
+
+`POST /tasks/:id/proofs`
+
+```json
+{
+  "url": "https://drive.google.com/file/d/demo",
+  "label": "Draft deck"
+}
+```
+
+`javascript:` and other non-http links return `422`. A proof on a `TODO` task returns `409`.
+
+### Checklist, comment, and cancel
+
+`POST /tasks/:id/checklist`
+
+```json
+{ "title": "Collect numbers" }
+```
+
+`PATCH /tasks/:id/checklist/:itemId`
+
+```json
+{ "isDone": true }
+```
+
+`POST /tasks/:id/comments`
+
+```json
+{ "body": "Need the latest figures today" }
+```
+
+`POST /tasks/:id/cancel` has no body. A cancelled task cannot take progress, checklist, comments, proofs, or assignee changes.
+
+### Example task response
+
+```json
+{
+  "success": true,
+  "message": "Task fetched successfully",
+  "data": {
+    "id": "task-uuid",
+    "title": "Prepare client demo",
+    "description": null,
+    "status": "IN_PROGRESS",
+    "priority": "HIGH",
+    "assignScope": "USERS",
+    "startDate": null,
+    "dueDate": "2026-12-31",
+    "overdue": false,
+    "progressPercent": 13,
+    "project": { "id": "project-uuid", "name": "Client demo", "isActive": true },
+    "assignees": [
+      {
+        "id": "assignee-uuid",
+        "status": "IN_PROGRESS",
+        "progressPercent": 40,
+        "employee": {
+          "id": "employee-uuid",
+          "employeeCode": "EMP-014",
+          "firstName": "Ravi",
+          "lastName": "Sharma",
+          "fullName": "Ravi Sharma"
+        }
+      }
+    ],
+    "checklistItems": [{ "id": "item-uuid", "title": "Collect numbers", "isDone": true, "sortOrder": 0 }],
+    "comments": [{ "id": "comment-uuid", "body": "Need the latest figures today" }],
+    "proofs": [{ "id": "proof-uuid", "url": "https://drive.google.com/file/d/demo", "label": "Draft deck" }]
+  }
+}
+```
+
+List calls return the same task shape without checklist, comments, or proofs, plus `meta`.
 
 ## Checks the form should handle
 
@@ -1863,7 +2085,7 @@ Default values for a new company come from `ATTENDANCE_FULL_DAY_PERCENT` and `AT
 | Deactivate designation or department that still has active employees | `409` |
 | Employee reports to themselves, or the chain loops | `409` |
 | MANAGER tries to create or edit | `403` |
-| HR assigns a role other than `EMPLOYEE` or `MANAGER` | `403` |
+| HR assigns a role other than `EMPLOYEE`, `TEAM_LEAD`, or `MANAGER` | `403` |
 | HR changes the email of, deactivates, or reactivates an employee with a protected login | `403` |
 | No token | `401` |
 | Deactivated employee tries to log in | `403` |
@@ -1903,6 +2125,15 @@ Default values for a new company come from `ATTENDANCE_FULL_DAY_PERCENT` and `AT
 | Hourly leave above `leaveHourlyMaxHours` or above that shift's scheduled hours | `409` |
 | MANAGER or EMPLOYEE patches settings | `403` |
 | Platform admin calls `/settings` | `403` |
+| Employee assigns another person | `403` |
+| Team lead assigns someone who is not a direct report | `403` |
+| Manager, team lead, or employee assigns a department | `403` |
+| Another manager reads a team lead's task | `404` |
+| Task, project, employee, or department id from another company | `404` |
+| Proof URL that is not `http` or `https` | `422` |
+| Proof while the task is still `TODO` | `409` |
+| Progress update by someone who is not an assignee | `403` |
+| TEAM_LEAD calls leave approve, `GET /leaves`, or `GET /employees` | `403` |
 
 ## Suggested screens
 
@@ -1925,3 +2156,4 @@ Default values for a new company come from `ATTENDANCE_FULL_DAY_PERCENT` and `AT
 17. Leave request list with approve, reject, and cancel. Employee apply-leave form and own request list.
 18. Month close screen for ADMIN and HR: year list, blocker counts, close, and ADMIN reopen with a reason.
 19. Company settings screen for ADMIN and HR: timezone, attendance percents and short-day switch, break rule, repeat-punch minutes, single-punch status, half-day/short/hourly leave switches and charges, hourly max hours, and payroll day basis. Show the saved values on attendance and leave forms. Enable `SHORT` and `HOURLY` on the leave form only when the company and leave type allow them.
+20. Tasks board or list with filters for status, project, assignee, due date, and overdue. Employee create form for a personal task. Manager and team-lead assign form loaded from `/tasks/assignees`. ADMIN and HR department assign. Task detail with per-assignee progress, checklist, comments, proof links, and activity.

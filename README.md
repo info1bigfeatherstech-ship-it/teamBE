@@ -243,7 +243,7 @@ All `/users` routes require `ADMIN`. `POST /users` is for standalone logins and 
 
 `ADMIN` and `HR` can read and write. `MANAGER` can only read.
 
-`HR` can give employee logins only the `EMPLOYEE` or `MANAGER` role, and `GET /roles` shows HR only those roles. Only `ADMIN` can change the email of, deactivate, or reactivate an employee whose login has any other role.
+`HR` can give employee logins only the `EMPLOYEE`, `TEAM_LEAD`, or `MANAGER` role, and `GET /roles` shows HR only those roles. Only `ADMIN` can change the email of, deactivate, or reactivate an employee whose login has any other role. `TEAM_LEAD` can assign and track tasks for direct reports. It does not get manager leave or attendance authority.
 
 An employee is the HR record. A user is the login. Creating an employee can also create the login, and the login uses the employee email.
 
@@ -452,6 +452,49 @@ Example hourly leave:
 ```
 
 Short-day percent must stay below half-day percent, and half-day percent must stay below full-day percent. Short-leave charge cannot exceed the half-day charge. `payrollDayBasis` is `CALENDAR` or `WORKING` and is stored for later payroll. Changing settings does not rewrite a closed month. Defaults keep the old 75/40 attendance rule, half-day leave on, and short or hourly leave off.
+
+## Tasks APIs
+
+`GET /tasks/status` is public. Every other tasks call needs a company login. A project is optional. One task can have many assignees, and each assignee keeps their own status and percent.
+
+`ADMIN` and `HR` see every company task and can assign a department. `MANAGER` sees and assigns their reporting chain, including a team lead's reports. `TEAM_LEAD` sees and assigns direct reports only. `EMPLOYEE` can create a personal task and cannot assign anyone else. Another manager cannot see a different manager's tasks. A hidden or cross-company id returns `404`.
+
+| Method | Endpoint | Who | Query or body |
+|---|---|---|---|
+| GET | `/tasks/status` | Public | None |
+| GET | `/tasks/projects` | Company login | Optional list filters |
+| POST | `/tasks/projects` | ADMIN, HR, MANAGER, TEAM_LEAD | `name`, optional `description` |
+| GET/PATCH/DELETE | `/tasks/projects/:id` | Company login; write by ADMIN, HR, or creator | PATCH any of `name`, `description`, `isActive` |
+| GET | `/tasks/assignees` | Company login | None |
+| GET | `/tasks/me` | Linked employee | Same filters as `GET /tasks` |
+| GET | `/tasks/team` | ADMIN, HR, MANAGER, TEAM_LEAD | Same filters as `GET /tasks` |
+| POST | `/tasks` | Company login | `title`, optional `assignScope`, `assigneeIds`, `departmentId`, `projectId`, dates, `priority` |
+| GET | `/tasks` | Company login | Optional status, priority, assignee, project, department, due, overdue, search |
+| GET/PATCH | `/tasks/:id` | Visible task; update by ADMIN, HR, creator, or the creator's manager | PATCH metadata only |
+| POST | `/tasks/:id/cancel` | Same as update, or personal creator | None |
+| PATCH | `/tasks/:id/progress` | Assignee | `status` and/or `progressPercent` |
+| POST/DELETE | `/tasks/:id/assignees` | Same as update | `employeeId` |
+| POST/PATCH | `/tasks/:id/checklist` | Assignee, creator, ADMIN, HR | `title`, `isDone` |
+| POST | `/tasks/:id/comments` | Anyone who can see the task | `body` |
+| POST/DELETE | `/tasks/:id/proofs` | Assignee, creator, ADMIN, HR | `url` must be `http` or `https` |
+| GET | `/tasks/:id/activity` | Anyone who can see the task | None |
+
+```json
+{
+  "title": "Prepare client demo",
+  "assignScope": "USERS",
+  "assigneeIds": ["team-lead-uuid", "employee-uuid"],
+  "priority": "HIGH",
+  "dueDate": "2026-12-31"
+}
+```
+
+```json
+{
+  "status": "IN_PROGRESS",
+  "progressPercent": 40
+}
+```
 
 ## Validation errors
 

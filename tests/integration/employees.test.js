@@ -395,8 +395,8 @@ describe('Employees API', () => {
 
     const roles = await request(app).get('/api/v1/roles').query({ pageSize: 100 }).set(authHeader(tokens.HR));
     assert.equal(roles.status, 200);
-    assert.deepEqual(roles.body.data.map((role) => role.code).sort(), ['EMPLOYEE', 'MANAGER']);
-    assert.equal(roles.body.meta.total, 2);
+    assert.deepEqual(roles.body.data.map((role) => role.code).sort(), ['EMPLOYEE', 'MANAGER', 'TEAM_LEAD']);
+    assert.equal(roles.body.meta.total, 3);
 
     const adminRoleId = await roleId('ADMIN');
     assert.equal((await request(app).get(`/api/v1/roles/${adminRoleId}`).set(authHeader(tokens.HR))).status, 404);
@@ -418,6 +418,14 @@ describe('Employees API', () => {
     });
     assert.equal(allowed.status, 201, JSON.stringify(allowed.body));
     assert.equal(allowed.body.data.user.role.code, 'MANAGER');
+
+    const leadEmployee = await createEmployee();
+    const leadLogin = await send('post', `/${leadEmployee.id}/login`, 'HR').send({
+      roleId: await roleId('TEAM_LEAD'),
+      password: TEMPORARY_PASSWORD,
+    });
+    assert.equal(leadLogin.status, 201, JSON.stringify(leadLogin.body));
+    assert.equal(leadLogin.body.data.user.role.code, 'TEAM_LEAD');
 
     const byAdmin = await createEmployee({ login: { roleId: custom.id, password: TEMPORARY_PASSWORD } });
     assert.equal(byAdmin.user.role.code, custom.code);
