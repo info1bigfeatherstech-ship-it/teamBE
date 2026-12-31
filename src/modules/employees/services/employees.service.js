@@ -110,6 +110,9 @@ class EmployeesService {
       if (depth === 0 && !manager.isActive) {
         throw new ConflictError('Cannot assign an inactive reporting manager');
       }
+      if (depth === 0 && manager.user?.role?.code && manager.user.role.code !== SYSTEM_ROLE_CODES.MANAGER) {
+        throw new ConflictError('Reporting manager must have the MANAGER login role');
+      }
       if (manager.id === employeeId) {
         throw new ConflictError('Reporting manager would create a cycle');
       }
@@ -120,6 +123,23 @@ class EmployeesService {
     }
 
     throw new ConflictError('Reporting manager chain is too deep');
+  }
+
+  async assertLoginRoleFitsEmployee(employeeId, roleCode) {
+    const reports = await employeesModel.countDirectReports(employeeId);
+    if (reports > 0 && roleCode !== SYSTEM_ROLE_CODES.MANAGER) {
+      throw new ConflictError('An employee with direct reports must keep the MANAGER login role');
+    }
+
+    const managedProjects = await employeesModel.countManagedProjects(employeeId);
+    if (managedProjects > 0 && roleCode !== SYSTEM_ROLE_CODES.MANAGER) {
+      throw new ConflictError('A project manager must keep the MANAGER login role');
+    }
+
+    const leadRoles = await employeesModel.countProjectLeadRoles(employeeId);
+    if (leadRoles > 0 && roleCode !== SYSTEM_ROLE_CODES.TEAM_LEAD) {
+      throw new ConflictError('A project team lead must keep the TEAM_LEAD login role');
+    }
   }
 
   async resolveLoginRole(roleId, actor) {
@@ -366,6 +386,7 @@ class EmployeesService {
       actor,
       linkHint: 'An admin can link this user to the employee',
     });
+    await this.assertLoginRoleFitsEmployee(id, (await rolesModel.findById(user.roleId)).code);
 
     const linked = await employeesModel.createLogin(id, user, actor);
     logger.info('Login created for employee', {
@@ -378,6 +399,11 @@ class EmployeesService {
   }
 
   async linkLogin(id, { userId }, actor) {
+    const user = await usersModel.findById(userId);
+    if (!user) {
+      throw new NotFoundError('User not found');
+    }
+    await this.assertLoginRoleFitsEmployee(id, user.role.code);
     const linked = await employeesModel.linkLogin(id, userId);
     logger.info('User linked to employee', { employeeId: id, userId, actorId: actor.id });
     return linked;

@@ -34,7 +34,7 @@ const SYSTEM_ROLES = [
   {
     name: 'Team Lead',
     code: 'TEAM_LEAD',
-    description: 'Assigns and tracks tasks for direct reports',
+    description: 'Leads project work and assigns project members. Does not approve leave or attendance',
   },
   {
     name: 'Employee',

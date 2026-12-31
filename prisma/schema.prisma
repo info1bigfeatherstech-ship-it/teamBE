@@ -37,6 +37,8 @@ model Company {
   taskComments TaskComment[]
   taskProofs  TaskProof[]
   taskActivities TaskActivity[]
+  taskProjectLeads TaskProjectLead[]
+  taskProjectMembers TaskProjectMember[]
 
   @@index([isActive])
   @@map("companies")
@@ -230,6 +232,10 @@ model Employee {
   leaveRequests      LeaveRequest[]
   createdTasks       Task[]            @relation("TaskCreatedByEmployee")
   taskAssignments    TaskAssignee[]
+  managedTaskProjects TaskProject[]    @relation("TaskProjectManager")
+  projectLeadRoles   TaskProjectLead[]
+  projectMemberships TaskProjectMember[] @relation("TaskProjectMemberEmployee")
+  ledProjectMembers  TaskProjectMember[] @relation("TaskProjectMemberLead")
 
   @@unique([companyId, employeeCode])
   @@unique([companyId, email])
@@ -628,24 +634,71 @@ enum TaskAssignScope {
   DEPARTMENT
 }
 
-/// Optional project or list that groups tasks. Tasks can also exist without a project.
+/// Named project team. A manager owns the project. Team leads and members sit on the project, not on the HR reporting chain.
 model TaskProject {
-  id              String   @id @default(uuid()) @db.Uuid
-  companyId       String   @map("company_id") @db.Uuid
-  company         Company  @relation(fields: [companyId], references: [id], onDelete: Restrict)
-  name            String   @db.VarChar(120)
-  description     String?  @db.VarChar(500)
-  isActive        Boolean  @default(true) @map("is_active")
-  createdByUserId String   @map("created_by_user_id") @db.Uuid
-  createdBy       User     @relation("TaskProjectCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
-  createdAt       DateTime @default(now()) @map("created_at")
-  updatedAt       DateTime @updatedAt @map("updated_at")
-  tasks           Task[]
+  id                 String              @id @default(uuid()) @db.Uuid
+  companyId          String              @map("company_id") @db.Uuid
+  company            Company             @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  name               String              @db.VarChar(120)
+  description        String?             @db.VarChar(500)
+  isActive           Boolean             @default(true) @map("is_active")
+  /// Required for new projects. Nullable only so older rows can be backfilled.
+  managerEmployeeId  String?             @map("manager_employee_id") @db.Uuid
+  managerEmployee    Employee?           @relation("TaskProjectManager", fields: [managerEmployeeId], references: [id], onDelete: Restrict)
+  createdByUserId    String              @map("created_by_user_id") @db.Uuid
+  createdBy          User                @relation("TaskProjectCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  createdAt          DateTime            @default(now()) @map("created_at")
+  updatedAt          DateTime            @updatedAt @map("updated_at")
+  tasks              Task[]
+  leads              TaskProjectLead[]
+  members            TaskProjectMember[]
 
   @@unique([companyId, id])
   @@index([companyId])
   @@index([isActive])
+  @@index([managerEmployeeId])
   @@map("task_projects")
+}
+
+/// One team lead on a project. The same employee can lead many projects.
+model TaskProjectLead {
+  id         String      @id @default(uuid()) @db.Uuid
+  companyId  String      @map("company_id") @db.Uuid
+  company    Company     @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  projectId  String      @map("project_id") @db.Uuid
+  project    TaskProject @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  employeeId String      @map("employee_id") @db.Uuid
+  employee   Employee    @relation(fields: [employeeId], references: [id], onDelete: Restrict)
+  createdAt  DateTime    @default(now()) @map("created_at")
+  updatedAt  DateTime    @updatedAt @map("updated_at")
+
+  @@unique([projectId, employeeId])
+  @@unique([companyId, id])
+  @@index([companyId])
+  @@index([employeeId])
+  @@map("task_project_leads")
+}
+
+/// One employee under one project team lead. The same employee can belong to many projects.
+model TaskProjectMember {
+  id             String      @id @default(uuid()) @db.Uuid
+  companyId      String      @map("company_id") @db.Uuid
+  company        Company     @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  projectId      String      @map("project_id") @db.Uuid
+  project        TaskProject @relation(fields: [projectId], references: [id], onDelete: Restrict)
+  employeeId     String      @map("employee_id") @db.Uuid
+  employee       Employee    @relation("TaskProjectMemberEmployee", fields: [employeeId], references: [id], onDelete: Restrict)
+  leadEmployeeId String      @map("lead_employee_id") @db.Uuid
+  leadEmployee   Employee    @relation("TaskProjectMemberLead", fields: [leadEmployeeId], references: [id], onDelete: Restrict)
+  createdAt      DateTime    @default(now()) @map("created_at")
+  updatedAt      DateTime    @updatedAt @map("updated_at")
+
+  @@unique([projectId, employeeId])
+  @@unique([companyId, id])
+  @@index([companyId])
+  @@index([employeeId])
+  @@index([leadEmployeeId])
+  @@map("task_project_members")
 }
 
 /// One work item. Assignees keep their own status and progress.

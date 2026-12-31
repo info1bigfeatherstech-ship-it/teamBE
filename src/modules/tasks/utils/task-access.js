@@ -16,7 +16,11 @@ function canAssignDepartment(actor) {
 }
 
 function canManageProjects(actor) {
-  return canAssignOthers(actor);
+  return isCompanyWide(actor) || actor?.roleCode === SYSTEM_ROLE_CODES.MANAGER;
+}
+
+function canCreateProject(actor) {
+  return canManageProjects(actor);
 }
 
 module.exports = {
@@ -26,4 +30,5 @@ module.exports = {
   canAssignOthers,
   canAssignDepartment,
   canManageProjects,
+  canCreateProject,
 };

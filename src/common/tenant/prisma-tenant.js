@@ -21,6 +21,8 @@ const TENANT_MODELS = new Set([
   'AttendanceMonth',
   'CompanySetting',
   'TaskProject',
+  'TaskProjectLead',
+  'TaskProjectMember',
   'Task',
   'TaskAssignee',
   'TaskChecklistItem',

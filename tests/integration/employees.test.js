@@ -187,6 +187,17 @@ describe('Employees API', () => {
     assert.equal(self.status, 409);
   });
 
+  it('rejects a team lead as the HR reporting manager', async () => {
+    const leadRole = await getRequiredPrisma().role.findUnique({ where: { code: 'TEAM_LEAD' } });
+    const lead = await createEmployee({
+      login: { roleId: leadRole.id, password: TEMPORARY_PASSWORD },
+    });
+    userIds.push(lead.user.id);
+
+    const report = await send('post', '').send(uniqueEmployee({ reportingManagerId: lead.id }));
+    assert.equal(report.status, 409);
+  });
+
   it('lists by department and search', async () => {
     const employee = await createEmployee({ firstName: 'Searchable' });
     const list = await send('get', '').query({

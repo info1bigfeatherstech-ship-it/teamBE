@@ -28,7 +28,7 @@ CORS currently allows `http://localhost:5173`. Another frontend origin must be a
 | Company | One tenant of the product | `TEAMCENTRO` |
 | Company settings | That company's attendance, leave, payroll-day, and timezone rules | Full day 75%, short leave off, calendar payroll days |
 | Role | What the person can do after login | `ADMIN`, `HR`, `MANAGER`, `TEAM_LEAD`, `EMPLOYEE` |
-| Task project | Optional group for related tasks | Client demo |
+| Task project | Named project team owned by a manager, with team leads and members | Client demo |
 | Task | One work item. A project is optional | Prepare the client demo |
 | Task assignee | One person on a task, with their own status and percent | `IN_PROGRESS`, 40% |
 | Department | Which part of the company | Sales |
@@ -155,8 +155,9 @@ If a call returns `403` with `code: "PASSWORD_CHANGE_REQUIRED"`, open the change
 11. Attendance screen: view daily attendance and the monthly summary.
 12. Correction screen: ADMIN or HR adds a missing punch, ignores a wrong punch, or restores an ignored punch. Reason is required.
 13. Employee self-service: show `/attendance/me`, `/attendance/me/summary`, `/corrections/me`, `/leaves/me`, and `/leaves/me/balances`. `TEAM_LEAD` uses the same self-service calls.
-14. Leave screen: allocate yearly paid balances, then approve or reject pending requests. Approved leave updates attendance.
-15. Tasks screen: list visible tasks, create a personal or assigned task, update own progress, and add checklist items, comments, and proof links. Load assignees from `GET /tasks/assignees` and projects from `GET /tasks/projects`.
+14. Leave screen: allocate yearly paid balances, then approve or reject pending requests. Approved leave updates attendance. `MANAGER` approves only a direct report. `TEAM_LEAD` cannot approve leave.
+15. Project team screen: manager creates a project, adds one or more team leads, then adds members under a lead. Use `GET /tasks/projects/:id` to show the team.
+16. Tasks screen: list visible tasks, create a personal or assigned task, update own progress, and add checklist items, comments, and proof links. Load projects from `GET /tasks/projects`. For an assign form, load `GET /tasks/assignees?projectId=`.
 
 Dropdown calls:
 
@@ -529,7 +530,7 @@ The login uses the employee email. The password is temporary. The response never
 }
 ```
 
-The same login fields apply. Success: `201`. If the employee already has a login, the API returns `409`. If the employee is inactive, the API returns `409`. If a standalone user already has the employee email, the API returns `409`; link that user instead.
+The same login fields apply. Success: `201`. If the employee already has a login, the API returns `409`. If the employee is inactive, the API returns `409`. If a standalone user already has the employee email, the API returns `409`; link that user instead. An employee with direct reports must receive the `MANAGER` login. A project manager must keep `MANAGER`. A project team lead must keep `TEAM_LEAD`.
 
 ### Protected employee logins
 
@@ -585,7 +586,7 @@ These `/users` rules apply to ADMIN screens:
 | `phone` | Optional | Optional | 10-15 digits, optional leading `+`. Send `null` to clear |
 | `departmentId` | Required | Optional | Must be an active department |
 | `designationId` | Required | Optional | Must be an active designation |
-| `reportingManagerId` | Optional | Optional | Active employee. Cannot be the same employee. Cannot create a cycle. Send `null` to clear |
+| `reportingManagerId` | Optional | Optional | Active employee. Cannot be the same employee. Cannot create a cycle. If that employee has a login, the role must be `MANAGER`. `TEAM_LEAD` cannot be the HR reporting manager. Send `null` to clear |
 | `dateOfJoining` | Required | Optional | `YYYY-MM-DD`. Cannot be moved after an existing shift assignment |
 | `employmentType` | Required | Optional | `FULL_TIME`, `PART_TIME`, `CONTRACT`, `INTERN` |
 | `login` | Optional | Not used | Only on create |
@@ -1859,22 +1860,26 @@ Default values for a new company come from `ATTENDANCE_FULL_DAY_PERCENT` and `AT
 
 ## Tasks
 
-Tasks are company work items. A project is optional. One task can have many assignees, and each assignee keeps their own status and percent. `GET /tasks/status` is public. Every other tasks call needs `Authorization: Bearer <accessToken>` and a company login.
+Tasks are company work items. A project is a named team: one manager, one or more team leads, and members under those leads. Personal tasks can exist without a project. Assigning other people needs a project, except `ADMIN` or `HR` company-wide assign and department assign. One task can have many assignees, and each assignee keeps their own status and percent. `GET /tasks/status` is public. Every other tasks call needs `Authorization: Bearer <accessToken>` and a company login.
 
-`TEAM_LEAD` is a tasks-only role. It can assign direct reports. It does not get manager leave, attendance, employee, or punch authority. A typical chain is Employee → `TEAM_LEAD` → `MANAGER`. Each employee still has one `reportingManagerId`.
+HR reporting and project work are separate:
+
+- Attendance, leave, and payroll use `reportingManagerId`. The reporting manager must have the `MANAGER` login when that person has a login. A typical chain is Employee → `MANAGER`.
+- `TEAM_LEAD` is a project role. It assigns members on projects it leads. It does not get manager leave, attendance, employee, or punch authority.
+- The same employee or team lead can belong to many projects. On one project, a person is the manager, a lead, or a member, not more than one of those.
 
 ### Who can see and assign
 
 | Role | See | Assign |
 |---|---|---|
-| ADMIN, HR | Every task in the company | Anyone in the company, a team, or a department |
-| MANAGER | Own tasks, assigned tasks, and tasks created or assigned in their reporting chain | Themselves and anyone in that chain, including a team lead's reports |
-| TEAM_LEAD | Own tasks, assigned tasks, and direct-report tasks | Themselves and direct reports |
-| EMPLOYEE | Personal tasks and tasks assigned to them | Only themselves |
+| ADMIN, HR | Every task in the company | Anyone in the company, a project team, or a department |
+| MANAGER | Own tasks, assigned tasks, and tasks on projects they manage | Themselves and people on a project they manage |
+| TEAM_LEAD | Own tasks, assigned tasks, and tasks on projects they lead or belong to | Themselves and members under them on that project |
+| EMPLOYEE | Personal tasks, assigned tasks, and tasks on projects they belong to | Only themselves |
 
-Another manager cannot see a different manager's tasks. A hidden task id returns `404`, including an id from another company. Department assign is only for `ADMIN` and `HR`. An employee can create a personal task and cannot assign anyone else.
+Another manager cannot see a different manager's project or tasks. A hidden task or project id returns `404`, including an id from another company. Department assign is only for `ADMIN` and `HR`. An employee can create a personal task and cannot assign anyone else.
 
-`GET /tasks/assignees` returns the people the login is allowed to assign. Use that list on the assign form.
+`GET /tasks/assignees` returns the people the login is allowed to assign. Pass `projectId` to get that project's assign list. Use that list on the assign form.
 
 Statuses are `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`, and `CANCELLED`. The task status is derived from the assignees. If any assignee is `BLOCKED`, the task is `BLOCKED`. If every assignee is `DONE`, the task is `DONE`. `progressPercent` on the task is the average of assignee percents. Proof links are allowed only while that assignee, or the task, is `IN_PROGRESS`, `BLOCKED`, or `DONE`. Proof URLs must be `http` or `https`.
 
@@ -1883,18 +1888,23 @@ Statuses are `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`, and `CANCELLED`. The task
 | Method | URL | Who | Query or body |
 |---|---|---|---|
 | GET | `/tasks/status` | Public | None |
-| GET | `/tasks/projects` | Company login | Optional: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder` |
-| POST | `/tasks/projects` | ADMIN, HR, MANAGER, TEAM_LEAD | Body: `name`, optional `description` |
-| GET | `/tasks/projects/:id` | Company login | Path: project id |
-| PATCH | `/tasks/projects/:id` | ADMIN, HR, or the creator | Body: any of `name`, `description`, `isActive` |
-| DELETE | `/tasks/projects/:id` | ADMIN, HR, or the creator | Path: project id. Deactivates the project |
-| GET | `/tasks/assignees` | Company login | None |
+| GET | `/tasks/projects` | Company login | Optional: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder`. Non-admin logins see only projects they belong to |
+| POST | `/tasks/projects` | ADMIN, HR, MANAGER | Body: `name`, optional `description`. ADMIN or HR must send `managerEmployeeId`. A manager creates the project for themselves |
+| POST | `/tasks/projects/:id/leads` | ADMIN, HR, or the project manager | Body: `employeeId`. The employee must have `TEAM_LEAD` and report to the project manager |
+| DELETE | `/tasks/projects/:id/leads/:employeeId` | ADMIN, HR, or the project manager | Path: project id and team lead employee id. Remove that lead's members first |
+| POST | `/tasks/projects/:id/members` | ADMIN, HR, or the project manager | Body: `employeeId`, `leadEmployeeId` |
+| PATCH | `/tasks/projects/:id/members/:employeeId` | ADMIN, HR, or the project manager | Body: `leadEmployeeId` |
+| DELETE | `/tasks/projects/:id/members/:employeeId` | ADMIN, HR, or the project manager | Path: project id and member employee id |
+| GET | `/tasks/projects/:id` | Company login who belongs to the project, or ADMIN/HR | Path: project id |
+| PATCH | `/tasks/projects/:id` | ADMIN, HR, or the project manager | Body: any of `name`, `description`, `isActive`. Only ADMIN or HR can send `managerEmployeeId` |
+| DELETE | `/tasks/projects/:id` | ADMIN, HR, or the project manager | Path: project id. Deactivates the project |
+| GET | `/tasks/assignees` | Company login | Optional: `projectId` |
 | GET | `/tasks/me` | Linked employee | Same filters as `GET /tasks` |
 | GET | `/tasks/team` | ADMIN, HR, MANAGER, TEAM_LEAD | Same filters as `GET /tasks` |
 | POST | `/tasks` | Company login | Body: `title`, optional description, project, dates, priority, and assignment fields |
 | GET | `/tasks` | Company login | Optional: `page`, `pageSize`, `search`, `status`, `priority`, `assigneeId`, `projectId`, `departmentId`, `dueFrom`, `dueTo`, `overdue`, `sortBy`, `sortOrder` |
 | GET | `/tasks/:id` | Company login who can see the task | Path: task id |
-| PATCH | `/tasks/:id` | ADMIN, HR, creator, or the creator's manager | Body: any of `title`, `description`, `projectId`, `priority`, `startDate`, `dueDate` |
+| PATCH | `/tasks/:id` | ADMIN, HR, creator, or the project manager | Body: any of `title`, `description`, `projectId`, `priority`, `startDate`, `dueDate` |
 | POST | `/tasks/:id/cancel` | Same as update, or the personal-task creator | Path: task id |
 | PATCH | `/tasks/:id/progress` | The logged-in assignee | Body: `status` and/or `progressPercent` |
 | POST | `/tasks/:id/assignees` | Same as update | Body: `employeeId` |
@@ -1913,7 +1923,7 @@ Create assignment fields:
 | `assignScope` | `PERSONAL`, `USERS`, `TEAM`, or `DEPARTMENT`. Omit it and send `assigneeIds` to use `USERS`. Omit both for a personal task |
 | `assigneeIds` | Required for `USERS`. 1-50 unique employee ids. Each id must be in the caller's assign scope |
 | `departmentId` | Required for `DEPARTMENT`. Only ADMIN or HR |
-| `projectId` | Optional. Must be an active project in this company |
+| `projectId` | Required when a manager or team lead assigns other people, and when `assignScope` is `TEAM`. Must be an active project the caller can use |
 | `startDate`, `dueDate` | Optional `YYYY-MM-DD`. `dueDate` cannot be before `startDate` |
 | `priority` | `LOW`, `MEDIUM`, `HIGH`, or `URGENT`. Default `MEDIUM` |
 
@@ -1931,7 +1941,9 @@ Create assignment fields:
 
 Success: `201`. The task is assigned to the logged-in employee.
 
-### Create a project, then assign a team lead and members
+### Create a project, add the team, then assign work
+
+The team lead and members must report to the project manager for HR. Create their employee records with that `reportingManagerId`, then give the lead a `TEAM_LEAD` login.
 
 `POST /tasks/projects`
 
@@ -1939,6 +1951,25 @@ Success: `201`. The task is assigned to the logged-in employee.
 {
   "name": "Client demo",
   "description": "December client work"
+}
+```
+
+A manager login can omit `managerEmployeeId`. ADMIN or HR must send it.
+
+`POST /tasks/projects/:id/leads`
+
+```json
+{
+  "employeeId": "team-lead-uuid"
+}
+```
+
+`POST /tasks/projects/:id/members`
+
+```json
+{
+  "employeeId": "employee-uuid",
+  "leadEmployeeId": "team-lead-uuid"
 }
 ```
 
@@ -1955,20 +1986,21 @@ Success: `201`. The task is assigned to the logged-in employee.
 }
 ```
 
-A manager can put the team lead and the team on the same task and then read each person's progress from `GET /tasks/:id`.
+A manager can put the team lead and the members on the same task and then read each person's progress from `GET /tasks/:id`. A team lead can assign only members under them on that project.
 
 ### Assign a team or a department
 
-Team, for a manager or team lead:
+Team, for a manager or team lead. `projectId` is required:
 
 ```json
 {
   "title": "Close this week's follow-ups",
+  "projectId": "project-uuid",
   "assignScope": "TEAM"
 }
 ```
 
-A manager's team is the full reporting chain. A team lead's team is direct reports only.
+A manager's team on that project is the project team leads and members. A team lead's team is the members under them on that project.
 
 Department, ADMIN or HR only:
 
@@ -2083,7 +2115,7 @@ List calls return the same task shape without checklist, comments, or proofs, pl
 | Department, designation, employee, shift, or leave type id from another company | `404` |
 | Invalid UUID in the URL | `422` |
 | Deactivate designation or department that still has active employees | `409` |
-| Employee reports to themselves, or the chain loops | `409` |
+| Employee reports to themselves, the chain loops, or the reporting manager login is not `MANAGER` | `409` |
 | MANAGER tries to create or edit | `403` |
 | HR assigns a role other than `EMPLOYEE`, `TEAM_LEAD`, or `MANAGER` | `403` |
 | HR changes the email of, deactivates, or reactivates an employee with a protected login | `403` |
@@ -2126,9 +2158,11 @@ List calls return the same task shape without checklist, comments, or proofs, pl
 | MANAGER or EMPLOYEE patches settings | `403` |
 | Platform admin calls `/settings` | `403` |
 | Employee assigns another person | `403` |
-| Team lead assigns someone who is not a direct report | `403` |
+| Team lead assigns someone who is not a member under them on that project | `403` |
+| Manager or team lead assigns other people without `projectId` | `422` |
 | Manager, team lead, or employee assigns a department | `403` |
-| Another manager reads a team lead's task | `404` |
+| Another manager reads a project or task they do not belong to | `404` |
+| Add a project team lead who does not have `TEAM_LEAD`, or a member who does not report to the project manager | `409` |
 | Task, project, employee, or department id from another company | `404` |
 | Proof URL that is not `http` or `https` | `422` |
 | Proof while the task is still `TODO` | `409` |
@@ -2156,4 +2190,5 @@ List calls return the same task shape without checklist, comments, or proofs, pl
 17. Leave request list with approve, reject, and cancel. Employee apply-leave form and own request list.
 18. Month close screen for ADMIN and HR: year list, blocker counts, close, and ADMIN reopen with a reason.
 19. Company settings screen for ADMIN and HR: timezone, attendance percents and short-day switch, break rule, repeat-punch minutes, single-punch status, half-day/short/hourly leave switches and charges, hourly max hours, and payroll day basis. Show the saved values on attendance and leave forms. Enable `SHORT` and `HOURLY` on the leave form only when the company and leave type allow them.
-20. Tasks board or list with filters for status, project, assignee, due date, and overdue. Employee create form for a personal task. Manager and team-lead assign form loaded from `/tasks/assignees`. ADMIN and HR department assign. Task detail with per-assignee progress, checklist, comments, proof links, and activity.
+20. Project team screen: create a project, add team leads, and add members under a lead. Show only projects the login belongs to, except ADMIN and HR.
+21. Tasks board or list with filters for status, project, assignee, due date, and overdue. Employee create form for a personal task. Manager and team-lead assign form loaded from `/tasks/assignees?projectId=`. ADMIN and HR department assign. Task detail with per-assignee progress, checklist, comments, proof links, and activity.

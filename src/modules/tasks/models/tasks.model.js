@@ -15,10 +15,27 @@ const employeeSelect = {
   reportingManagerId: true,
   userId: true,
   department: { select: { id: true, name: true, code: true } },
+  user: { select: { id: true, isActive: true, role: { select: { code: true } } } },
+};
+
+const projectInclude = {
+  createdBy: { select: userSelect },
+  managerEmployee: { select: employeeSelect },
+  leads: {
+    include: { employee: { select: employeeSelect } },
+    orderBy: { createdAt: 'asc' },
+  },
+  members: {
+    include: {
+      employee: { select: employeeSelect },
+      leadEmployee: { select: employeeSelect },
+    },
+    orderBy: { createdAt: 'asc' },
+  },
 };
 
 const taskInclude = {
-  project: { select: { id: true, name: true, isActive: true } },
+  project: { select: { id: true, name: true, isActive: true, managerEmployeeId: true } },
   createdBy: { select: userSelect },
   createdByEmployee: { select: employeeSelect },
   assignees: {
@@ -71,18 +88,6 @@ class TasksModel {
     }
   }
 
-  async findDirectReports(managerEmployeeId) {
-    try {
-      return await this.db.employee.findMany({
-        where: scopedWhere({ reportingManagerId: managerEmployeeId, isActive: true }),
-        select: employeeSelect,
-        orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }],
-      });
-    } catch (error) {
-      throw mapPrismaError(error, 'Failed to fetch direct reports');
-    }
-  }
-
   async findDepartmentEmployees(departmentId) {
     try {
       return await this.db.employee.findMany({
@@ -118,37 +123,11 @@ class TasksModel {
     }
   }
 
-  async listDescendantIds(managerEmployeeId) {
-    const ids = [];
-    const seen = new Set([managerEmployeeId]);
-    let frontier = [managerEmployeeId];
-
-    try {
-      for (let depth = 0; depth < 50 && frontier.length > 0; depth += 1) {
-        const rows = await this.db.employee.findMany({
-          where: scopedWhere({ reportingManagerId: { in: frontier } }),
-          select: { id: true },
-        });
-        frontier = [];
-        for (const row of rows) {
-          if (!seen.has(row.id)) {
-            seen.add(row.id);
-            ids.push(row.id);
-            frontier.push(row.id);
-          }
-        }
-      }
-      return ids;
-    } catch (error) {
-      throw mapPrismaError(error, 'Failed to fetch reporting chain');
-    }
-  }
-
   async createProject(data) {
     try {
       return await this.db.taskProject.create({
         data: withCompanyId(data),
-        include: { createdBy: { select: userSelect } },
+        include: projectInclude,
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to create project');
@@ -159,7 +138,7 @@ class TasksModel {
     try {
       return await this.db.taskProject.findFirst({
         where: scopedWhere({ id }),
-        include: { createdBy: { select: userSelect } },
+        include: projectInclude,
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch project');
@@ -175,7 +154,7 @@ class TasksModel {
           skip,
           take,
           orderBy,
-          include: { createdBy: { select: userSelect } },
+          include: projectInclude,
         }),
         this.db.taskProject.count({ where: scoped }),
       ]);
@@ -201,6 +180,127 @@ class TasksModel {
       return this.findProjectById(id);
     } catch (error) {
       throw mapPrismaError(error, 'Failed to update project');
+    }
+  }
+
+  async listVisibleProjectIds(employeeId) {
+    try {
+      const [managed, leads, members] = await Promise.all([
+        this.db.taskProject.findMany({
+          where: scopedWhere({ managerEmployeeId: employeeId }),
+          select: { id: true },
+        }),
+        this.db.taskProjectLead.findMany({
+          where: scopedWhere({ employeeId }),
+          select: { projectId: true },
+        }),
+        this.db.taskProjectMember.findMany({
+          where: scopedWhere({ employeeId }),
+          select: { projectId: true },
+        }),
+      ]);
+      return [...new Set([...managed.map((row) => row.id), ...leads.map((row) => row.projectId), ...members.map((row) => row.projectId)])];
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch project membership');
+    }
+  }
+
+  async listManagedProjectIds(employeeId) {
+    try {
+      const rows = await this.db.taskProject.findMany({
+        where: scopedWhere({ managerEmployeeId: employeeId }),
+        select: { id: true },
+      });
+      return rows.map((row) => row.id);
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch managed projects');
+    }
+  }
+
+  async listLedProjectIds(employeeId) {
+    try {
+      const rows = await this.db.taskProjectLead.findMany({
+        where: scopedWhere({ employeeId }),
+        select: { projectId: true },
+      });
+      return rows.map((row) => row.projectId);
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch led projects');
+    }
+  }
+
+  async addProjectLead({ projectId, employeeId }) {
+    try {
+      await this.db.taskProjectLead.create({
+        data: withCompanyId({ projectId, employeeId }),
+      });
+      return this.findProjectById(projectId);
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to add project team lead');
+    }
+  }
+
+  async removeProjectLead({ projectId, employeeId }) {
+    try {
+      const deleted = await this.db.taskProjectLead.deleteMany({
+        where: scopedWhere({ projectId, employeeId }),
+      });
+      if (deleted.count === 0) {
+        return null;
+      }
+      return this.findProjectById(projectId);
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to remove project team lead');
+    }
+  }
+
+  async addProjectMember({ projectId, employeeId, leadEmployeeId }) {
+    try {
+      await this.db.taskProjectMember.create({
+        data: withCompanyId({ projectId, employeeId, leadEmployeeId }),
+      });
+      return this.findProjectById(projectId);
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to add project member');
+    }
+  }
+
+  async updateProjectMember({ projectId, employeeId, leadEmployeeId }) {
+    try {
+      const updated = await this.db.taskProjectMember.updateMany({
+        where: scopedWhere({ projectId, employeeId }),
+        data: { leadEmployeeId },
+      });
+      if (updated.count === 0) {
+        return null;
+      }
+      return this.findProjectById(projectId);
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to update project member');
+    }
+  }
+
+  async removeProjectMember({ projectId, employeeId }) {
+    try {
+      const deleted = await this.db.taskProjectMember.deleteMany({
+        where: scopedWhere({ projectId, employeeId }),
+      });
+      if (deleted.count === 0) {
+        return null;
+      }
+      return this.findProjectById(projectId);
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to remove project member');
+    }
+  }
+
+  async countMembersUnderLead(projectId, leadEmployeeId) {
+    try {
+      return await this.db.taskProjectMember.count({
+        where: scopedWhere({ projectId, leadEmployeeId }),
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to count project members');
     }
   }
 

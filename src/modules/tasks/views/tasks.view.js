@@ -38,6 +38,16 @@ function project(record) {
     name: record.name,
     description: record.description,
     isActive: record.isActive,
+    manager: employee(record.managerEmployee),
+    leads: (record.leads || []).map((row) => ({
+      id: row.id,
+      employee: employee(row.employee),
+    })),
+    members: (record.members || []).map((row) => ({
+      id: row.id,
+      employee: employee(row.employee),
+      lead: employee(row.leadEmployee),
+    })),
     createdBy: person(record.createdBy),
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,

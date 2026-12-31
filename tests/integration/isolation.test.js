@@ -144,6 +144,8 @@ describe('Tenant isolation', () => {
       await prisma.taskChecklistItem.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.taskAssignee.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.task.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.taskProjectMember.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
+      await prisma.taskProjectLead.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.taskProject.deleteMany({ where: { companyId: { in: createdCompanyIds } } });
       await prisma.employee.deleteMany({ where: { id: { in: employeeIds } } });
       await prisma.shift.deleteMany({ where: { companyId: { in: createdCompanyIds } } });

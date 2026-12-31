@@ -11,6 +11,7 @@ const {
 } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 const { SYSTEM_ROLE_CODES } = require('../../roles/constants/roles.constants');
+const employeesService = require('../../employees/services/employees.service');
 
 class UsersService {
   /** A password chosen by an admin is temporary: it expires and must be replaced at login. */
@@ -114,10 +115,13 @@ class UsersService {
     const user = await this.getUserById(id);
 
     if (payload.roleId) {
-      await this.assertAssignableRole(payload.roleId);
+      const nextRole = await this.assertAssignableRole(payload.roleId);
 
       if (payload.roleId !== user.roleId) {
         await this.assertNotLastAdmin(user, 'The role of the last active admin cannot be changed');
+        if (user.employee) {
+          await employeesService.assertLoginRoleFitsEmployee(user.employee.id, nextRole.code);
+        }
       }
     }
 

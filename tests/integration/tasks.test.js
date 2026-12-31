@@ -73,8 +73,8 @@ describe('Tasks API', () => {
     people.manager = await makeEmployee('MGR');
     people.otherManager = await makeEmployee('OMGR');
     people.lead = await makeEmployee('TL', { reportingManagerId: people.manager.id });
-    people.member = await makeEmployee('MEM', { reportingManagerId: people.lead.id });
-    people.peer = await makeEmployee('PEER', { reportingManagerId: people.lead.id });
+    people.member = await makeEmployee('MEM', { reportingManagerId: people.manager.id });
+    people.peer = await makeEmployee('PEER', { reportingManagerId: people.manager.id });
     people.outsider = await makeEmployee('OUT', {
       departmentId: otherDepartment.id,
       reportingManagerId: people.otherManager.id,
@@ -118,7 +118,14 @@ describe('Tasks API', () => {
     await prisma.taskChecklistItem.deleteMany({ where: { taskId: { in: taskIds } } });
     await prisma.taskAssignee.deleteMany({ where: { taskId: { in: taskIds } } });
     await prisma.task.deleteMany({ where: { id: { in: taskIds } } });
-    await prisma.taskProject.deleteMany({ where: { name: { contains: RUN } } });
+    const projects = await prisma.taskProject.findMany({
+      where: { name: { contains: RUN } },
+      select: { id: true },
+    });
+    const projectIds = projects.map((row) => row.id);
+    await prisma.taskProjectMember.deleteMany({ where: { projectId: { in: projectIds } } });
+    await prisma.taskProjectLead.deleteMany({ where: { projectId: { in: projectIds } } });
+    await prisma.taskProject.deleteMany({ where: { id: { in: projectIds } } });
     await prisma.employee.updateMany({
       where: { employeeCode: { startsWith: RUN } },
       data: { userId: null, reportingManagerId: null },
@@ -164,12 +171,34 @@ describe('Tasks API', () => {
     assert.equal(blocked.status, 403);
   });
 
-  it('lets a team lead assign direct reports and hides that task from another manager', async () => {
+  it('lets a team lead assign project members and hides that task from another manager', async () => {
+    project = await create('/tasks/projects', { name: `${RUN} Demo`, description: 'Client work' }, tokens.MANAGER);
+    assert.equal(project.manager.id, people.manager.id);
+
+    const leadAdded = await request(app)
+      .post(`/api/v1/tasks/projects/${project.id}/leads`)
+      .set(authHeader(tokens.MANAGER))
+      .send({ employeeId: people.lead.id });
+    assert.equal(leadAdded.status, 201, JSON.stringify(leadAdded.body));
+
+    const memberAdded = await request(app)
+      .post(`/api/v1/tasks/projects/${project.id}/members`)
+      .set(authHeader(tokens.MANAGER))
+      .send({ employeeId: people.member.id, leadEmployeeId: people.lead.id });
+    assert.equal(memberAdded.status, 201, JSON.stringify(memberAdded.body));
+
+    const peerAdded = await request(app)
+      .post(`/api/v1/tasks/projects/${project.id}/members`)
+      .set(authHeader(tokens.MANAGER))
+      .send({ employeeId: people.peer.id, leadEmployeeId: people.lead.id });
+    assert.equal(peerAdded.status, 201, JSON.stringify(peerAdded.body));
+
     const created = await request(app)
       .post('/api/v1/tasks')
       .set(authHeader(tokens.TEAM_LEAD))
       .send({
         title: `${RUN} lead task`,
+        projectId: project.id,
         assignScope: 'USERS',
         assigneeIds: [people.member.id, people.peer.id],
         dueDate: '2026-12-31',
@@ -182,6 +211,7 @@ describe('Tasks API', () => {
       .set(authHeader(tokens.TEAM_LEAD))
       .send({
         title: `${RUN} outside team`,
+        projectId: project.id,
         assignScope: 'USERS',
         assigneeIds: [people.outsider.id],
       });
@@ -197,13 +227,16 @@ describe('Tasks API', () => {
       .set(authHeader(tokens.OTHER_MANAGER));
     assert.equal(otherView.status, 404);
 
+    const otherProject = await request(app)
+      .get(`/api/v1/tasks/projects/${project.id}`)
+      .set(authHeader(tokens.OTHER_MANAGER));
+    assert.equal(otherProject.status, 404);
+
     const hrView = await request(app).get(`/api/v1/tasks/${created.body.data.id}`).set(authHeader(tokens.HR));
     assert.equal(hrView.status, 200);
   });
 
   it('lets a manager assign a team lead and members on one task with per-person progress', async () => {
-    project = await create('/tasks/projects', { name: `${RUN} Demo`, description: 'Client work' }, tokens.MANAGER);
-
     const created = await request(app)
       .post('/api/v1/tasks')
       .set(authHeader(tokens.MANAGER))
@@ -314,6 +347,40 @@ describe('Tasks API', () => {
       .set(authHeader(tokens.EMPLOYEE))
       .send({ name: `${RUN} employee project` });
     assert.equal(projectByEmployee.status, 403);
+
+    const projectByLead = await request(app)
+      .post('/api/v1/tasks/projects')
+      .set(authHeader(tokens.TEAM_LEAD))
+      .send({ name: `${RUN} lead project` });
+    assert.equal(projectByLead.status, 403);
+  });
+
+  it('keeps project membership on the project manager and rejects the wrong roles', async () => {
+    const asEmployeeLead = await request(app)
+      .post(`/api/v1/tasks/projects/${project.id}/leads`)
+      .set(authHeader(tokens.MANAGER))
+      .send({ employeeId: people.member.id });
+    assert.equal(asEmployeeLead.status, 409);
+
+    const outsiderMember = await request(app)
+      .post(`/api/v1/tasks/projects/${project.id}/members`)
+      .set(authHeader(tokens.MANAGER))
+      .send({ employeeId: people.outsider.id, leadEmployeeId: people.lead.id });
+    assert.equal(outsiderMember.status, 409);
+
+    const teamWithoutProject = await request(app)
+      .post('/api/v1/tasks')
+      .set(authHeader(tokens.MANAGER))
+      .send({ title: `${RUN} team without project`, assignScope: 'TEAM' });
+    assert.equal(teamWithoutProject.status, 422);
+
+    const assignees = await request(app)
+      .get('/api/v1/tasks/assignees')
+      .query({ projectId: project.id })
+      .set(authHeader(tokens.TEAM_LEAD));
+    assert.equal(assignees.status, 200, JSON.stringify(assignees.body));
+    const assigneeIds = assignees.body.data.map((row) => row.id).sort();
+    assert.deepEqual(assigneeIds, [people.lead.id, people.member.id, people.peer.id].sort());
   });
 
   it('hides another company task id', async () => {

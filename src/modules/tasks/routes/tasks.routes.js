@@ -21,6 +21,12 @@ const {
   taskIdSchema,
   projectIdSchema,
   getStatusSchema,
+  listAssigneesSchema,
+  addProjectLeadSchema,
+  projectLeadIdSchema,
+  addProjectMemberSchema,
+  updateProjectMemberSchema,
+  projectMemberIdSchema,
 } = require('../validators/tasks.validator');
 
 const router = Router();
@@ -32,11 +38,16 @@ router.use(authenticate, requireCompany);
 
 router.get('/projects', companyRoles, validate(listProjectsSchema), tasksController.listProjects);
 router.post('/projects', companyRoles, validate(createProjectSchema), tasksController.createProject);
+router.post('/projects/:id/leads', companyRoles, validate(addProjectLeadSchema), tasksController.addProjectLead);
+router.delete('/projects/:id/leads/:employeeId', companyRoles, validate(projectLeadIdSchema), tasksController.removeProjectLead);
+router.post('/projects/:id/members', companyRoles, validate(addProjectMemberSchema), tasksController.addProjectMember);
+router.patch('/projects/:id/members/:employeeId', companyRoles, validate(updateProjectMemberSchema), tasksController.updateProjectMember);
+router.delete('/projects/:id/members/:employeeId', companyRoles, validate(projectMemberIdSchema), tasksController.removeProjectMember);
 router.get('/projects/:id', companyRoles, validate(projectIdSchema), tasksController.getProject);
 router.patch('/projects/:id', companyRoles, validate(updateProjectSchema), tasksController.updateProject);
 router.delete('/projects/:id', companyRoles, validate(projectIdSchema), tasksController.deactivateProject);
 
-router.get('/assignees', companyRoles, validate(getStatusSchema), tasksController.listAssignees);
+router.get('/assignees', companyRoles, validate(listAssigneesSchema), tasksController.listAssignees);
 router.get('/me', companyRoles, validate(listTasksSchema), tasksController.listOwn);
 router.get('/team', companyRoles, validate(listTasksSchema), tasksController.listTeam);
 

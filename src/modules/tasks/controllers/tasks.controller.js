@@ -20,7 +20,7 @@ class TasksController {
   });
 
   listProjects = asyncHandler(async (req, res) => {
-    const result = await tasksService.listProjects(req.validated.query);
+    const result = await tasksService.listProjects(req.validated.query, req.user);
     return success(res, {
       message: 'Projects fetched successfully',
       data: tasksView.projects(result.items),
@@ -29,8 +29,54 @@ class TasksController {
   });
 
   getProject = asyncHandler(async (req, res) => {
-    const project = await tasksService.getProjectById(req.validated.params.id);
+    const project = await tasksService.getProjectById(req.validated.params.id, req.user);
     return success(res, { message: 'Project fetched successfully', data: tasksView.project(project) });
+  });
+
+  addProjectLead = asyncHandler(async (req, res) => {
+    const project = await tasksService.addProjectLead(req.validated.params.id, req.validated.body.employeeId, req.user);
+    return success(res, {
+      statusCode: HTTP_STATUS.CREATED,
+      message: 'Project team lead added successfully',
+      data: tasksView.project(project),
+    });
+  });
+
+  removeProjectLead = asyncHandler(async (req, res) => {
+    const project = await tasksService.removeProjectLead(
+      req.validated.params.id,
+      req.validated.params.employeeId,
+      req.user
+    );
+    return success(res, { message: 'Project team lead removed successfully', data: tasksView.project(project) });
+  });
+
+  addProjectMember = asyncHandler(async (req, res) => {
+    const project = await tasksService.addProjectMember(req.validated.params.id, req.validated.body, req.user);
+    return success(res, {
+      statusCode: HTTP_STATUS.CREATED,
+      message: 'Project member added successfully',
+      data: tasksView.project(project),
+    });
+  });
+
+  updateProjectMember = asyncHandler(async (req, res) => {
+    const project = await tasksService.updateProjectMember(
+      req.validated.params.id,
+      req.validated.params.employeeId,
+      req.validated.body,
+      req.user
+    );
+    return success(res, { message: 'Project member updated successfully', data: tasksView.project(project) });
+  });
+
+  removeProjectMember = asyncHandler(async (req, res) => {
+    const project = await tasksService.removeProjectMember(
+      req.validated.params.id,
+      req.validated.params.employeeId,
+      req.user
+    );
+    return success(res, { message: 'Project member removed successfully', data: tasksView.project(project) });
   });
 
   updateProject = asyncHandler(async (req, res) => {
@@ -80,7 +126,7 @@ class TasksController {
   });
 
   listAssignees = asyncHandler(async (req, res) => {
-    const employees = await tasksService.listAssignees(req.user);
+    const employees = await tasksService.listAssignees(req.user, req.validated.query);
     return success(res, { message: 'Assignees fetched successfully', data: tasksView.assignees(employees) });
   });
 

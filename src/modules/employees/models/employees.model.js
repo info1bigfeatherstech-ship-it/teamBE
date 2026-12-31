@@ -160,10 +160,45 @@ class EmployeesModel {
     try {
       return await this.db.employee.findFirst({
         where: scopedWhere({ id }),
-        select: { id: true, isActive: true, reportingManagerId: true },
+        select: {
+          id: true,
+          isActive: true,
+          reportingManagerId: true,
+          user: { select: { isActive: true, role: { select: { code: true } } } },
+        },
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch reporting manager');
+    }
+  }
+
+  async countDirectReports(employeeId) {
+    try {
+      return await this.db.employee.count({
+        where: scopedWhere({ reportingManagerId: employeeId }),
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to count direct reports');
+    }
+  }
+
+  async countManagedProjects(employeeId) {
+    try {
+      return await this.db.taskProject.count({
+        where: scopedWhere({ managerEmployeeId: employeeId, isActive: true }),
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to count managed projects');
+    }
+  }
+
+  async countProjectLeadRoles(employeeId) {
+    try {
+      return await this.db.taskProjectLead.count({
+        where: scopedWhere({ employeeId }),
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to count project lead roles');
     }
   }
 

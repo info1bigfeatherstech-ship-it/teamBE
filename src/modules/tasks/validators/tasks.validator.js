@@ -49,6 +49,7 @@ const createProjectSchema = z.object({
       .transform((value) => value.trim().replace(/\s+/g, ' '))
       .pipe(z.string().min(2).max(120)),
     description: z.string().trim().max(500).nullable().optional(),
+    managerEmployeeId: uuid('Manager employee id').optional(),
   }),
   params: z.object({}).optional(),
   query: z.object({}).optional(),
@@ -64,6 +65,7 @@ const updateProjectSchema = z.object({
         .optional(),
       description: z.string().trim().max(500).nullable().optional(),
       isActive: z.boolean().optional(),
+      managerEmployeeId: uuid('Manager employee id').optional(),
     })
     .refine((body) => Object.keys(body).length > 0, { message: 'At least one field is required to update a project' }),
   params: idParam('Project id'),
@@ -104,6 +106,9 @@ function requireAssignees(body, ctx) {
   }
   if (scope === 'DEPARTMENT' && !body.departmentId) {
     ctx.addIssue({ code: 'custom', path: ['departmentId'], message: 'departmentId is required when assignScope is DEPARTMENT' });
+  }
+  if (scope === 'TEAM' && !body.projectId) {
+    ctx.addIssue({ code: 'custom', path: ['projectId'], message: 'projectId is required when assignScope is TEAM' });
   }
   if (scope !== 'DEPARTMENT' && body.departmentId) {
     ctx.addIssue({ code: 'custom', path: ['departmentId'], message: 'departmentId is only allowed when assignScope is DEPARTMENT' });
@@ -256,6 +261,53 @@ const projectIdSchema = z.object({
 
 const getStatusSchema = z.object(empty);
 
+const listAssigneesSchema = z.object({
+  body: z.object({}).optional(),
+  params: z.object({}).optional(),
+  query: z.object({
+    projectId: uuid('Project id').optional(),
+  }),
+});
+
+const addProjectLeadSchema = z.object({
+  body: z.object({
+    employeeId: uuid('Employee id'),
+  }),
+  params: idParam('Project id'),
+  query: z.object({}).optional(),
+});
+
+const projectLeadIdSchema = z.object({
+  body: z.object({}).optional(),
+  params: z.object({
+    id: uuid('Project id'),
+    employeeId: uuid('Employee id'),
+  }),
+  query: z.object({}).optional(),
+});
+
+const addProjectMemberSchema = z.object({
+  body: z.object({
+    employeeId: uuid('Employee id'),
+    leadEmployeeId: uuid('Team lead employee id'),
+  }),
+  params: idParam('Project id'),
+  query: z.object({}).optional(),
+});
+
+const updateProjectMemberSchema = z.object({
+  body: z.object({
+    leadEmployeeId: uuid('Team lead employee id'),
+  }),
+  params: z.object({
+    id: uuid('Project id'),
+    employeeId: uuid('Employee id'),
+  }),
+  query: z.object({}).optional(),
+});
+
+const projectMemberIdSchema = projectLeadIdSchema;
+
 module.exports = {
   createProjectSchema,
   updateProjectSchema,
@@ -274,4 +326,10 @@ module.exports = {
   taskIdSchema,
   projectIdSchema,
   getStatusSchema,
+  listAssigneesSchema,
+  addProjectLeadSchema,
+  projectLeadIdSchema,
+  addProjectMemberSchema,
+  updateProjectMemberSchema,
+  projectMemberIdSchema,
 };
