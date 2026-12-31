@@ -9,6 +9,7 @@ const TASK_SORTABLE_FIELDS = ['title', 'status', 'priority', 'dueDate', 'created
 const SORT_ORDERS = ['asc', 'desc'];
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
 const MAX_ASSIGNEES = 50;
+const MAX_PROJECT_MEMBERS = 50;
 const MAX_TITLE_LENGTH = 160;
 const MAX_DESCRIPTION_LENGTH = 4000;
 const MAX_COMMENT_LENGTH = 2000;
@@ -26,6 +27,7 @@ module.exports = {
   SORT_ORDERS,
   DATE_ONLY_REGEX,
   MAX_ASSIGNEES,
+  MAX_PROJECT_MEMBERS,
   MAX_TITLE_LENGTH,
   MAX_DESCRIPTION_LENGTH,
   MAX_COMMENT_LENGTH,

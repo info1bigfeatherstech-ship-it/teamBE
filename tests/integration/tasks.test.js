@@ -383,6 +383,59 @@ describe('Tasks API', () => {
     assert.deepEqual(assigneeIds, [people.lead.id, people.member.id, people.peer.id].sort());
   });
 
+  it('adds several members under one team lead in a single request', async () => {
+    const extraOne = await create('/employees', {
+      employeeCode: `${RUN}-BLK1`,
+      firstName: 'Bulk',
+      lastName: 'One',
+      email: `blk1.${RUN}@teamcentro.local`.toLowerCase(),
+      departmentId: department.id,
+      designationId: designation.id,
+      dateOfJoining: '2026-04-01',
+      employmentType: 'FULL_TIME',
+      reportingManagerId: people.manager.id,
+    });
+    const extraTwo = await create('/employees', {
+      employeeCode: `${RUN}-BLK2`,
+      firstName: 'Bulk',
+      lastName: 'Two',
+      email: `blk2.${RUN}@teamcentro.local`.toLowerCase(),
+      departmentId: department.id,
+      designationId: designation.id,
+      dateOfJoining: '2026-04-01',
+      employmentType: 'FULL_TIME',
+      reportingManagerId: people.manager.id,
+    });
+
+    const added = await request(app)
+      .post(`/api/v1/tasks/projects/${project.id}/members`)
+      .set(authHeader(tokens.MANAGER))
+      .send({ employeeIds: [extraOne.id, extraTwo.id], leadEmployeeId: people.lead.id });
+    assert.equal(added.status, 201, JSON.stringify(added.body));
+    const addedRows = added.body.data.members.filter((row) => [extraOne.id, extraTwo.id].includes(row.employee.id));
+    assert.equal(addedRows.length, 2);
+    assert.ok(addedRows.every((row) => row.lead.id === people.lead.id));
+
+    const bothFields = await request(app)
+      .post(`/api/v1/tasks/projects/${project.id}/members`)
+      .set(authHeader(tokens.MANAGER))
+      .send({ employeeId: extraOne.id, employeeIds: [extraTwo.id], leadEmployeeId: people.lead.id });
+    assert.equal(bothFields.status, 422);
+
+    const partial = await request(app)
+      .post(`/api/v1/tasks/projects/${project.id}/members`)
+      .set(authHeader(tokens.MANAGER))
+      .send({ employeeIds: [extraOne.id, people.outsider.id], leadEmployeeId: people.lead.id });
+    assert.equal(partial.status, 409);
+
+    const afterPartial = await request(app)
+      .get(`/api/v1/tasks/projects/${project.id}`)
+      .set(authHeader(tokens.MANAGER));
+    assert.equal(afterPartial.status, 200, JSON.stringify(afterPartial.body));
+    const outsiderOnTeam = afterPartial.body.data.members.some((row) => row.employee.id === people.outsider.id);
+    assert.equal(outsiderOnTeam, false);
+  });
+
   it('hides another company task id', async () => {
     const platform = await loginAsPlatformAdmin(app);
     const code = `C${crypto.randomUUID().replace(/-/g, '').slice(0, 8).toUpperCase()}`;

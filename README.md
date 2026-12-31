@@ -465,7 +465,7 @@ Short-day percent must stay below half-day percent, and half-day percent must st
 | GET | `/tasks/projects` | Company login | Optional list filters. Non-admin logins see projects they belong to |
 | POST | `/tasks/projects` | ADMIN, HR, MANAGER | `name`, optional `description`. ADMIN or HR send `managerEmployeeId` |
 | POST/DELETE | `/tasks/projects/:id/leads` | ADMIN, HR, or project manager | Add `employeeId`; remove by employee id after members are moved |
-| POST/PATCH/DELETE | `/tasks/projects/:id/members` | ADMIN, HR, or project manager | `employeeId` and `leadEmployeeId` |
+| POST/PATCH/DELETE | `/tasks/projects/:id/members` | ADMIN, HR, or project manager | POST `leadEmployeeId` with `employeeId` or `employeeIds` (1-50). PATCH `leadEmployeeId`. DELETE by member employee id |
 | GET/PATCH/DELETE | `/tasks/projects/:id` | Company login who belongs to the project; write by ADMIN, HR, or project manager | PATCH any of `name`, `description`, `isActive`, and ADMIN/HR `managerEmployeeId` |
 | GET | `/tasks/assignees` | Company login | Optional `projectId` |
 | GET | `/tasks/me` | Linked employee | Same filters as `GET /tasks` |

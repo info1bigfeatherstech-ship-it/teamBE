@@ -8,6 +8,7 @@ const {
   SORT_ORDERS,
   DATE_ONLY_REGEX,
   MAX_ASSIGNEES,
+  MAX_PROJECT_MEMBERS,
   MAX_TITLE_LENGTH,
   MAX_DESCRIPTION_LENGTH,
   MAX_COMMENT_LENGTH,
@@ -287,10 +288,28 @@ const projectLeadIdSchema = z.object({
 });
 
 const addProjectMemberSchema = z.object({
-  body: z.object({
-    employeeId: uuid('Employee id'),
-    leadEmployeeId: uuid('Team lead employee id'),
-  }),
+  body: z
+    .object({
+      employeeId: uuid('Employee id').optional(),
+      employeeIds: z
+        .array(uuid('Employee id'))
+        .min(1, 'employeeIds must include at least one employee')
+        .max(MAX_PROJECT_MEMBERS, `A request cannot add more than ${MAX_PROJECT_MEMBERS} members`)
+        .refine((ids) => new Set(ids).size === ids.length, 'employeeIds cannot contain duplicates')
+        .optional(),
+      leadEmployeeId: uuid('Team lead employee id'),
+    })
+    .superRefine((body, ctx) => {
+      const hasSingle = Boolean(body.employeeId);
+      const hasMany = Array.isArray(body.employeeIds);
+      if (hasSingle === hasMany) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['employeeIds'],
+          message: 'Send exactly one of employeeId or employeeIds',
+        });
+      }
+    }),
   params: idParam('Project id'),
   query: z.object({}).optional(),
 });

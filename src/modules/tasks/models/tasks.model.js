@@ -255,9 +255,13 @@ class TasksModel {
   }
 
   async addProjectMember({ projectId, employeeId, leadEmployeeId }) {
+    return this.addProjectMembers({ projectId, employeeIds: [employeeId], leadEmployeeId });
+  }
+
+  async addProjectMembers({ projectId, employeeIds, leadEmployeeId }) {
     try {
-      await this.db.taskProjectMember.create({
-        data: withCompanyId({ projectId, employeeId, leadEmployeeId }),
+      await this.db.taskProjectMember.createMany({
+        data: employeeIds.map((employeeId) => withCompanyId({ projectId, employeeId, leadEmployeeId })),
       });
       return this.findProjectById(projectId);
     } catch (error) {

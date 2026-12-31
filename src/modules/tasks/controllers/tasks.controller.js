@@ -53,9 +53,10 @@ class TasksController {
 
   addProjectMember = asyncHandler(async (req, res) => {
     const project = await tasksService.addProjectMember(req.validated.params.id, req.validated.body, req.user);
+    const addedMany = Array.isArray(req.validated.body.employeeIds);
     return success(res, {
       statusCode: HTTP_STATUS.CREATED,
-      message: 'Project member added successfully',
+      message: addedMany ? 'Project members added successfully' : 'Project member added successfully',
       data: tasksView.project(project),
     });
   });

@@ -170,7 +170,7 @@ Dropdown calls:
 | Shift | `GET /shifts?isActive=true&pageSize=100` |
 | Leave type | `GET /leaves/types?isActive=true&pageSize=100` |
 | User to link, for ADMIN | `GET /users?linked=false&isActive=true&search=<employee-email>` |
-| Task assignee | `GET /tasks/assignees` |
+| Task assignee | `GET /tasks/assignees?projectId=` |
 | Task project | `GET /tasks/projects?isActive=true&pageSize=100` |
 
 `GET /roles` returns every role to ADMIN and only `EMPLOYEE`, `TEAM_LEAD`, and `MANAGER` to HR. For HR, `GET /roles/:id` returns `404` for any other role. Only ADMIN can call `/users` and `/roles` write APIs. Creating an employee login does not use `/users`; it uses the employee API.
@@ -1892,7 +1892,7 @@ Statuses are `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`, and `CANCELLED`. The task
 | POST | `/tasks/projects` | ADMIN, HR, MANAGER | Body: `name`, optional `description`. ADMIN or HR must send `managerEmployeeId`. A manager creates the project for themselves |
 | POST | `/tasks/projects/:id/leads` | ADMIN, HR, or the project manager | Body: `employeeId`. The employee must have `TEAM_LEAD` and report to the project manager |
 | DELETE | `/tasks/projects/:id/leads/:employeeId` | ADMIN, HR, or the project manager | Path: project id and team lead employee id. Remove that lead's members first |
-| POST | `/tasks/projects/:id/members` | ADMIN, HR, or the project manager | Body: `employeeId`, `leadEmployeeId` |
+| POST | `/tasks/projects/:id/members` | ADMIN, HR, or the project manager | Body: `leadEmployeeId` and either `employeeId` or `employeeIds`. `employeeIds` adds 1-50 unique employees under that lead in one request. The whole request fails if any employee is invalid |
 | PATCH | `/tasks/projects/:id/members/:employeeId` | ADMIN, HR, or the project manager | Body: `leadEmployeeId` |
 | DELETE | `/tasks/projects/:id/members/:employeeId` | ADMIN, HR, or the project manager | Path: project id and member employee id |
 | GET | `/tasks/projects/:id` | Company login who belongs to the project, or ADMIN/HR | Path: project id |
@@ -1966,12 +1966,25 @@ A manager login can omit `managerEmployeeId`. ADMIN or HR must send it.
 
 `POST /tasks/projects/:id/members`
 
+One employee:
+
 ```json
 {
   "employeeId": "employee-uuid",
   "leadEmployeeId": "team-lead-uuid"
 }
 ```
+
+Several employees under the same team lead:
+
+```json
+{
+  "employeeIds": ["employee-uuid-1", "employee-uuid-2", "employee-uuid-3"],
+  "leadEmployeeId": "team-lead-uuid"
+}
+```
+
+Send `employeeId` or `employeeIds`, not both. `employeeIds` accepts 1-50 unique employee ids. If any id is missing, inactive, already on the project, or does not report to the project manager, the request fails and no member from that request is added.
 
 `POST /tasks`
 

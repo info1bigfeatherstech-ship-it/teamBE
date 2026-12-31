@@ -498,9 +498,7 @@ class TasksService {
     return tasksModel.removeProjectLead({ projectId, employeeId });
   }
 
-  async addProjectMember(projectId, payload, actor) {
-    const { project } = await this.requireManagedProject(projectId, actor);
-    const employee = await tasksModel.findEmployee({ id: payload.employeeId });
+  assertProjectMemberCandidate(employee, project) {
     this.assertActiveEmployee(employee, 'Employee');
     if (employee.id === project.managerEmployeeId) {
       throw new ConflictError('The project manager cannot also be a member on the same project');
@@ -509,6 +507,11 @@ class TasksService {
     if (this.isProjectLead(project, employee) || this.isProjectMember(project, employee)) {
       throw new ConflictError('This employee is already on the project team');
     }
+  }
+
+  async addProjectMember(projectId, payload, actor) {
+    const { project } = await this.requireManagedProject(projectId, actor);
+    const employeeIds = payload.employeeIds || [payload.employeeId];
     const lead = (project.leads || []).find((row) => row.employeeId === payload.leadEmployeeId);
     if (!lead) {
       throw new NotFoundError('Project team lead not found');
@@ -516,15 +519,24 @@ class TasksService {
     if (!lead.employee?.isActive) {
       throw new ConflictError('Cannot place a member under an inactive team lead');
     }
-    logger.info('Project member added', {
+
+    const employees = await tasksModel.findEmployeesByIds(employeeIds);
+    if (employees.length !== employeeIds.length) {
+      throw new NotFoundError(employeeIds.length === 1 ? 'Employee not found' : 'One or more employees were not found');
+    }
+    for (const employee of employees) {
+      this.assertProjectMemberCandidate(employee, project);
+    }
+
+    logger.info('Project members added', {
       projectId,
-      employeeId: payload.employeeId,
+      employeeIds,
       leadEmployeeId: payload.leadEmployeeId,
       actorId: actor.id,
     });
-    return tasksModel.addProjectMember({
+    return tasksModel.addProjectMembers({
       projectId,
-      employeeId: payload.employeeId,
+      employeeIds,
       leadEmployeeId: payload.leadEmployeeId,
     });
   }
