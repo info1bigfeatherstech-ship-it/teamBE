@@ -48,10 +48,13 @@ function chargeForDay({ dayPart, hours, shift, policy }) {
 }
 
 /**
- * Counts chargeable leave days. Weekly offs are skipped.
+ * Counts chargeable leave days. Weekly offs and company holidays are skipped.
  * Half-day, short, and hourly requests must fall on one working day.
  */
-function countLeaveDays({ from, to, dayPart, hours = null, assignments, policy = DEFAULT_LEAVE_POLICY }) {
+function countLeaveDays({ from, to, dayPart, hours = null, assignments, holidays = [], policy = DEFAULT_LEAVE_POLICY }) {
+  const holidayDates = new Set(holidays);
+  const chargedDates = [];
+  let skippedHolidays = 0;
   const byYear = {};
   let days = 0;
   let workingDays = 0;
@@ -62,6 +65,10 @@ function countLeaveDays({ from, to, dayPart, hours = null, assignments, policy =
       return { status: 'no_shift', date };
     }
     if (assignment.shift.weeklyOffDays.includes(weekdayOf(date))) {
+      continue;
+    }
+    if (holidayDates.has(date)) {
+      skippedHolidays += 1;
       continue;
     }
 
@@ -78,17 +85,18 @@ function countLeaveDays({ from, to, dayPart, hours = null, assignments, policy =
     }
     days = roundDays(days + charge);
     workingDays += 1;
+    chargedDates.push(date);
     const year = Number(date.slice(0, 4));
     byYear[year] = roundDays((byYear[year] || 0) + charge);
   }
 
   if (days === 0) {
-    return { status: 'no_working_day' };
+    return skippedHolidays > 0 ? { status: 'no_working_day', onHoliday: true } : { status: 'no_working_day' };
   }
   if (SINGLE_DAY_PARTS.includes(dayPart) && (from !== to || workingDays !== 1)) {
     return { status: dayPart === 'HOURLY' ? 'invalid_hourly' : dayPart === 'SHORT' ? 'invalid_short' : 'invalid_half_day' };
   }
-  return { status: 'ok', days, byYear };
+  return { status: 'ok', days, byYear, chargedDates };
 }
 
 function rangesOverlap(aFrom, aTo, bFrom, bTo) {
@@ -108,7 +116,57 @@ function halfDaysConflict(left, right) {
   return left.dayPart === right.dayPart;
 }
 
+function isWorkingDay(assignments, date) {
+  const assignment = assignmentOn(assignments, date);
+  return Boolean(assignment) && !assignment.shift.weeklyOffDays.includes(weekdayOf(date));
+}
+
+/**
+ * Applies one holiday change to an existing request and returns the net result.
+ * addedDate becomes a holiday and removedDate becomes a working day again.
+ * Returns null when the request is not affected.
+ */
+function adjustLeaveForHoliday({ from, to, dayPart, days, chargedDates, assignments, addedDate, removedDate }) {
+  const inRange = (date) => Boolean(date) && from <= date && date <= to;
+  const next = new Set(chargedDates);
+  let changed = false;
+
+  if (inRange(removedDate) && dayPart === 'FULL' && !next.has(removedDate) && isWorkingDay(assignments, removedDate)) {
+    next.add(removedDate);
+    changed = true;
+  }
+  if (inRange(addedDate) && next.has(addedDate)) {
+    next.delete(addedDate);
+    changed = true;
+  }
+  if (!changed) {
+    return null;
+  }
+  if (next.size === 0) {
+    return { cancel: true, days: 0, delta: roundDays(-days), chargedDates };
+  }
+  return { cancel: false, days: next.size, delta: roundDays(next.size - days), chargedDates: [...next].sort() };
+}
+
+/** Dates a stored request was charged for, or null when they cannot be known. */
+function chargedDatesOf(request, assignments) {
+  const from = formatDateOnly(request.fromDate);
+  const to = formatDateOnly(request.toDate);
+  const days = Number(request.days);
+  if (from === to) {
+    return [from];
+  }
+  const stored = (request.chargedDates || []).map(formatDateOnly).sort();
+  if (stored.length === days) {
+    return stored;
+  }
+  const rebuilt = countLeaveDays({ from, to, dayPart: request.dayPart, assignments });
+  return rebuilt.status === 'ok' && rebuilt.days === days ? rebuilt.chargedDates : null;
+}
+
 module.exports = {
+  adjustLeaveForHoliday,
+  chargedDatesOf,
   countLeaveDays,
   rangesOverlap,
   halfDaysConflict,

@@ -29,6 +29,7 @@ model Company {
   leaveBalances LeaveBalance[]
   leaveRequests LeaveRequest[]
   attendanceMonths AttendanceMonth[]
+  holidays    Holiday[]
   settings    CompanySetting?
   taskProjects TaskProject[]
   tasks       Task[]
@@ -133,6 +134,8 @@ model User {
   createdLeaveRequests       LeaveRequest[]    @relation("LeaveCreatedBy")
   decidedLeaveRequests       LeaveRequest[]    @relation("LeaveDecidedBy")
   cancelledLeaveRequests     LeaveRequest[]    @relation("LeaveCancelledBy")
+  createdHolidays            Holiday[]         @relation("HolidayCreatedBy")
+  updatedHolidays            Holiday[]         @relation("HolidayUpdatedBy")
   closedAttendanceMonths     AttendanceMonth[] @relation("AttendanceMonthClosedBy")
   reopenedAttendanceMonths   AttendanceMonth[] @relation("AttendanceMonthReopenedBy")
   createdTaskProjects        TaskProject[]     @relation("TaskProjectCreatedBy")
@@ -399,6 +402,7 @@ enum AttendanceStatus {
   MISSING_PUNCH
   IN_PROGRESS
   LEAVE
+  HOLIDAY
 }
 
 enum LeaveDayPart {
@@ -478,6 +482,8 @@ model LeaveRequest {
   dayPart           LeaveDayPart       @default(FULL) @map("day_part")
   hours             Decimal?           @db.Decimal(4, 2)
   days              Decimal            @db.Decimal(5, 2)
+  /// Dates this request was charged for. Empty only on old requests whose dates could not be rebuilt.
+  chargedDates      DateTime[]         @default([]) @map("charged_dates") @db.Date
   reason            String             @db.VarChar(500)
   status            LeaveRequestStatus @default(PENDING)
   decisionNote      String?            @map("decision_note") @db.VarChar(500)
@@ -487,6 +493,8 @@ model LeaveRequest {
   cancelledByUserId String?            @map("cancelled_by_user_id") @db.Uuid
   cancelledBy       User?              @relation("LeaveCancelledBy", fields: [cancelledByUserId], references: [id], onDelete: Restrict)
   cancelledAt       DateTime?          @map("cancelled_at") @db.Timestamptz(3)
+  /// Set when the system cancels the request, for example because a holiday covered it.
+  cancellationReason String?           @map("cancellation_reason") @db.VarChar(500)
   createdByUserId   String             @map("created_by_user_id") @db.Uuid
   createdBy         User               @relation("LeaveCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
   createdAt         DateTime           @default(now()) @map("created_at")
@@ -528,6 +536,8 @@ model AttendanceDay {
   leaveRequestId    String?          @map("leave_request_id") @db.Uuid
   leaveRequest      LeaveRequest?    @relation(fields: [leaveRequestId], references: [id], onDelete: Restrict)
   leaveDayPart      LeaveDayPart?    @map("leave_day_part")
+  holidayId         String?          @map("holiday_id") @db.Uuid
+  holiday           Holiday?         @relation(fields: [holidayId], references: [id], onDelete: Restrict)
   calculatedAt      DateTime         @map("calculated_at") @db.Timestamptz(3)
   createdAt         DateTime         @default(now()) @map("created_at")
   updatedAt         DateTime         @updatedAt @map("updated_at")
@@ -540,7 +550,31 @@ model AttendanceDay {
   @@index([isFinalized, shiftEndsAt])
   @@index([shiftId])
   @@index([leaveRequestId])
+  @@index([holidayId])
   @@map("attendance_days")
+}
+
+/// Company-wide day off. One holiday per date in each company.
+model Holiday {
+  id              String          @id @default(uuid()) @db.Uuid
+  companyId       String          @map("company_id") @db.Uuid
+  company         Company         @relation(fields: [companyId], references: [id], onDelete: Restrict)
+  date            DateTime        @db.Date
+  name            String          @db.VarChar(120)
+  description     String?         @db.VarChar(500)
+  createdByUserId String          @map("created_by_user_id") @db.Uuid
+  createdBy       User            @relation("HolidayCreatedBy", fields: [createdByUserId], references: [id], onDelete: Restrict)
+  updatedByUserId String?         @map("updated_by_user_id") @db.Uuid
+  updatedBy       User?           @relation("HolidayUpdatedBy", fields: [updatedByUserId], references: [id], onDelete: Restrict)
+  createdAt       DateTime        @default(now()) @map("created_at")
+  updatedAt       DateTime        @updatedAt @map("updated_at")
+  attendanceDays  AttendanceDay[]
+
+  @@unique([companyId, date])
+  @@unique([companyId, id])
+  @@index([createdByUserId])
+  @@index([updatedByUserId])
+  @@map("holidays")
 }
 
 enum AttendanceMonthStatus {
@@ -679,7 +713,7 @@ model TaskProjectLead {
   @@map("task_project_leads")
 }
 
-/// One employee under one project team lead. The same employee can belong to many projects.
+/// One employee on a project, under a team lead or (lead is null) directly under the manager.
 model TaskProjectMember {
   id             String      @id @default(uuid()) @db.Uuid
   companyId      String      @map("company_id") @db.Uuid
@@ -688,8 +722,8 @@ model TaskProjectMember {
   project        TaskProject @relation(fields: [projectId], references: [id], onDelete: Restrict)
   employeeId     String      @map("employee_id") @db.Uuid
   employee       Employee    @relation("TaskProjectMemberEmployee", fields: [employeeId], references: [id], onDelete: Restrict)
-  leadEmployeeId String      @map("lead_employee_id") @db.Uuid
-  leadEmployee   Employee    @relation("TaskProjectMemberLead", fields: [leadEmployeeId], references: [id], onDelete: Restrict)
+  leadEmployeeId String?     @map("lead_employee_id") @db.Uuid
+  leadEmployee   Employee?   @relation("TaskProjectMemberLead", fields: [leadEmployeeId], references: [id], onDelete: Restrict)
   createdAt      DateTime    @default(now()) @map("created_at")
   updatedAt      DateTime    @updatedAt @map("updated_at")
 

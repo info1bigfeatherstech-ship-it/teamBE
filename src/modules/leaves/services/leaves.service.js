@@ -1,3 +1,4 @@
+const { resolveTeamScope, scopeRecords } = require('../../../common/security/team-scope');
 const leavesModel = require('../models/leaves.model');
 const leavesConstants = require('../constants/leaves.constants');
 const { daysInRange } = require('../../attendance/utils/attendance-calculator');
@@ -128,8 +129,20 @@ class LeavesService {
     return employee;
   }
 
-  async getBalances(employeeId, year) {
-    const employee = await leavesModel.findEmployee({ id: employeeId });
+  async getVisibleBalances(employeeId, year, actor) {
+    return this.getBalances(employeeId, year, await resolveTeamScope(actor));
+  }
+
+  async getVisibleRequest(id, actor) {
+    return this.getRequestById(id, await resolveTeamScope(actor));
+  }
+
+  async listVisible(query, actor) {
+    return this.listRequests(query, await resolveTeamScope(actor));
+  }
+
+  async getBalances(employeeId, year, scope) {
+    const employee = await leavesModel.findEmployee({ id: employeeId }, scope);
     if (!employee) {
       throw new NotFoundError('Employee not found');
     }
@@ -173,7 +186,9 @@ class LeavesService {
       throw new ConflictError(`No shift is assigned on ${result.date}`);
     }
     if (result.status === 'no_working_day') {
-      throw new ConflictError('Leave range has no working day');
+      throw new ConflictError(
+        result.onHoliday ? 'Leave range has no working day because of a company holiday' : 'Leave range has no working day'
+      );
     }
     if (result.status === 'invalid_half_day') {
       throw new ConflictError('Half-day leave must be a single working day');
@@ -253,17 +268,17 @@ class LeavesService {
     return request;
   }
 
-  async getRequestById(id) {
-    const request = await leavesModel.findRequestById(id);
+  async getRequestById(id, scope) {
+    const request = await leavesModel.findRequestById(id, scope);
     if (!request) {
       throw new NotFoundError('Leave request not found');
     }
     return request;
   }
 
-  async listRequests(query = {}, scope = {}) {
+  async listRequests(query = {}, scope) {
     const pagination = getPagination(query);
-    const where = { ...scope };
+    const where = {};
     if (query.employeeId) {
       where.employeeId = query.employeeId;
     }
@@ -284,7 +299,7 @@ class LeavesService {
     }
 
     const { items, total } = await leavesModel.findRequests({
-      where,
+      where: scopeRecords(where, scope),
       skip: pagination.skip,
       take: pagination.take,
       orderBy: [{ [query.sortBy || 'createdAt']: query.sortOrder || 'desc' }, { id: 'asc' }],
@@ -296,7 +311,7 @@ class LeavesService {
   }
 
   async decide(id, { approve, note }, actor) {
-    const current = await this.getRequestById(id);
+    const current = await this.getVisibleRequest(id, actor);
     const actorEmployee = await this.actorEmployee(actor);
     assertCanDecide(actor, current.employee, actorEmployee?.id);
     if (current.status !== 'PENDING') {
@@ -307,6 +322,7 @@ class LeavesService {
       approve,
       note,
       actorId: actor.id,
+      authorize: (employee) => assertCanDecide(actor, employee, actorEmployee?.id),
     });
     if (result.status === 'missing') {
       throw new NotFoundError('Leave request not found');

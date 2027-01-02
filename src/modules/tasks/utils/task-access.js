@@ -19,6 +19,11 @@ function canManageProjects(actor) {
   return isCompanyWide(actor) || actor?.roleCode === SYSTEM_ROLE_CODES.MANAGER;
 }
 
+/** Who may assign other people on a task that has no project. */
+function canAssignWithoutProject(actor) {
+  return isCompanyWide(actor) || actor?.roleCode === SYSTEM_ROLE_CODES.MANAGER;
+}
+
 function canCreateProject(actor) {
   return canManageProjects(actor);
 }
@@ -30,5 +35,6 @@ module.exports = {
   canAssignOthers,
   canAssignDepartment,
   canManageProjects,
+  canAssignWithoutProject,
   canCreateProject,
 };

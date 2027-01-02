@@ -1,3 +1,4 @@
+const { resolveTeamScope, scopeEmployees } = require('../../../common/security/team-scope');
 const employeesModel = require('../models/employees.model');
 const employeesConstants = require('../constants/employees.constants');
 const departmentsModel = require('../../organization/models/departments.model');
@@ -267,7 +268,17 @@ class EmployeesService {
     return employee;
   }
 
-  async listEmployees(query = {}) {
+  /** Read path for API callers. Internal write paths use getEmployeeById. */
+  async getVisibleEmployee(id, actor) {
+    const employee = await employeesModel.findById(id, await resolveTeamScope(actor));
+    if (!employee) {
+      throw new NotFoundError('Employee not found');
+    }
+    return employee;
+  }
+
+  async listEmployees(query = {}, actor) {
+    const scope = await resolveTeamScope(actor);
     const pagination = getPagination(query);
     const where = {};
 
@@ -291,7 +302,7 @@ class EmployeesService {
     }
 
     const { items, total } = await employeesModel.findMany({
-      where,
+      where: scopeEmployees(where, scope),
       skip: pagination.skip,
       take: pagination.take,
       orderBy: [{ [query.sortBy || 'firstName']: query.sortOrder || 'asc' }, { id: 'asc' }],

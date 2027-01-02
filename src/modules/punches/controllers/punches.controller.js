@@ -23,7 +23,7 @@ class PunchesController {
   });
 
   list = asyncHandler(async (req, res) => {
-    const result = await punchesService.listPunches(req.validated.query);
+    const result = await punchesService.listPunches(req.validated.query, req.user);
     return success(res, {
       message: 'Punches fetched successfully',
       data: punchesView.many(result.items),
@@ -32,7 +32,7 @@ class PunchesController {
   });
 
   getById = asyncHandler(async (req, res) => {
-    const punch = await punchesService.getPunchById(req.validated.params.id);
+    const punch = await punchesService.getPunchById(req.validated.params.id, req.user);
     return success(res, {
       message: 'Punch fetched successfully',
       data: punchesView.one(punch),

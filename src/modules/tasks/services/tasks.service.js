@@ -9,6 +9,7 @@ const {
   canAssignOthers,
   canAssignDepartment,
   canManageProjects,
+  canAssignWithoutProject,
 } = require('../utils/task-access');
 const { statusFromProgress, deriveTaskStatus } = require('../utils/task-progress');
 const logger = require('../../../config/logger');
@@ -23,6 +24,20 @@ function loginRole(employee) {
 
 function isActiveLogin(employee) {
   return Boolean(employee?.user?.isActive);
+}
+
+/** Rejects a write when the task changed after the permission checks ran. */
+function unchangedTaskGuard(task, { assignees = false } = {}) {
+  const key = (row) => row.assignees.map((item) => item.employeeId).sort().join(',');
+  const before = key(task);
+  return (current) => {
+    if (current.status === 'CANCELLED') {
+      throw new ConflictError('A cancelled task cannot be updated');
+    }
+    if (current.projectId !== task.projectId || (assignees && key(current) !== before)) {
+      throw new ConflictError('This task was changed by someone else. Reload it and try again');
+    }
+  };
 }
 
 class TasksService {
@@ -98,15 +113,30 @@ class TasksService {
     return { project, actorEmployee };
   }
 
-  async requireManagedProject(id, actor) {
-    const { project, actorEmployee } = await this.loadVisibleProject(id, actor);
+  assertManagedProject(project, actor, actorEmployee) {
+    if (!project || !this.canSeeProject(project, actor, actorEmployee)) {
+      throw new NotFoundError('Project not found');
+    }
     if (!this.canManageProject(project, actor, actorEmployee)) {
       throw new ForbiddenError('You cannot manage this project team');
     }
     if (!project.isActive) {
       throw new ConflictError('Cannot change an inactive project');
     }
-    return { project, actorEmployee };
+  }
+
+  /** Runs a team change with the project locked, so checks and writes see the same team. */
+  async changeProjectTeam(id, actor, work, fallbackMessage) {
+    const { project, actorEmployee } = await this.loadVisibleProject(id, actor);
+    this.assertManagedProject(project, actor, actorEmployee);
+    return tasksModel.withLockedProject(
+      id,
+      async (model, locked) => {
+        this.assertManagedProject(locked, actor, actorEmployee);
+        return work(model, locked);
+      },
+      fallbackMessage
+    );
   }
 
   visibilityWhere(actor, actorEmployee, projectIds) {
@@ -188,8 +218,8 @@ class TasksService {
     }
   }
 
-  async requireProjectManagerEmployee(employeeId) {
-    const employee = await tasksModel.findEmployee({ id: employeeId });
+  async requireProjectManagerEmployee(employeeId, model = tasksModel) {
+    const employee = await model.findEmployee({ id: employeeId });
     this.assertActiveEmployee(employee, 'Project manager');
     if (!isActiveLogin(employee) || loginRole(employee) !== SYSTEM_ROLE_CODES.MANAGER) {
       throw new ConflictError('Project manager must be an active employee with the MANAGER login role');
@@ -256,12 +286,12 @@ class TasksService {
       throw new NotFoundError('No employee record is linked to this login');
     }
 
-    const needsProject = !isCompanyWide(actor) || scope === 'TEAM' || Boolean(payload.projectId);
     let project = null;
-    if (needsProject && !isCompanyWide(actor)) {
-      if (!payload.projectId) {
+    if (!payload.projectId && !isCompanyWide(actor)) {
+      if (!canAssignWithoutProject(actor)) {
         throw fieldError('projectId', 'projectId is required to assign other people');
       }
+      return this.resolveDirectReports(scope, payload, actorEmployee);
     }
     if (scope === 'TEAM' && !payload.projectId) {
       throw fieldError('projectId', 'projectId is required when assignScope is TEAM');
@@ -321,6 +351,57 @@ class TasksService {
     }
 
     return { scope, employeeIds, project };
+  }
+
+  assertActiveManager(actorEmployee) {
+    if (!actorEmployee) {
+      throw new NotFoundError('No employee record is linked to this login');
+    }
+    if (!actorEmployee.isActive) {
+      throw new ForbiddenError('An inactive manager cannot assign tasks');
+    }
+  }
+
+  /** Without a project a manager may assign direct reports, and may include themselves. */
+  isDirectReportOrSelf(employee, actorEmployee) {
+    return employee.id === actorEmployee.id || employee.reportingManagerId === actorEmployee.id;
+  }
+
+  async resolveDirectReports(scope, payload, actorEmployee) {
+    this.assertActiveManager(actorEmployee);
+
+    let employeeIds;
+    if (scope === 'TEAM') {
+      const reports = await tasksModel.findDirectReports(actorEmployee.id);
+      if (reports.length === 0) {
+        throw new ConflictError('You have no active direct reports to assign');
+      }
+      employeeIds = reports.map((row) => row.id);
+    } else {
+      employeeIds = [...new Set(payload.assigneeIds || [])];
+    }
+
+    if (employeeIds.length === 0) {
+      throw fieldError('assigneeIds', 'At least one assignee is required');
+    }
+    if (employeeIds.length > tasksConstants.MAX_ASSIGNEES) {
+      throw new ConflictError(`A task cannot have more than ${tasksConstants.MAX_ASSIGNEES} assignees`);
+    }
+
+    if (scope !== 'TEAM') {
+      const employees = await tasksModel.findEmployeesByIds(employeeIds);
+      if (employees.length !== employeeIds.length) {
+        throw new NotFoundError('Employee not found');
+      }
+      if (employees.some((row) => !this.isDirectReportOrSelf(row, actorEmployee))) {
+        throw new ForbiddenError('Without a project you can only assign employees who report to you');
+      }
+      if (employees.some((row) => !row.isActive)) {
+        throw new ConflictError('Cannot assign a task to an inactive employee');
+      }
+    }
+
+    return { scope, employeeIds, project: null };
   }
 
   canAssignOnProject(project, actor, actorEmployee) {
@@ -430,24 +511,28 @@ class TasksService {
       ...(payload.isActive !== undefined ? { isActive: payload.isActive } : {}),
     };
 
-    if (payload.managerEmployeeId !== undefined) {
-      if (!isCompanyWide(actor)) {
-        throw new ForbiddenError('Only ADMIN or HR can change the project manager');
-      }
-      await this.requireProjectManagerEmployee(payload.managerEmployeeId);
-      const mismatchedLead = (project.leads || []).find(
-        (row) => row.employee?.reportingManagerId !== payload.managerEmployeeId
-      );
-      const mismatchedMember = (project.members || []).find(
-        (row) => row.employee?.reportingManagerId !== payload.managerEmployeeId
-      );
-      if (mismatchedLead || mismatchedMember) {
-        throw new ConflictError('Every project team lead and member must report to the new project manager');
-      }
-      changes.managerEmployeeId = payload.managerEmployeeId;
+    if (payload.managerEmployeeId !== undefined && !isCompanyWide(actor)) {
+      throw new ForbiddenError('Only ADMIN or HR can change the project manager');
     }
 
-    return tasksModel.updateProject(id, changes);
+    return tasksModel.withLockedProject(
+      id,
+      async (model, locked) => {
+        if (!locked || !this.canManageProject(locked, actor, actorEmployee)) {
+          throw new NotFoundError('Project not found');
+        }
+        if (payload.managerEmployeeId !== undefined) {
+          await this.requireProjectManagerEmployee(payload.managerEmployeeId, model);
+          const team = [...(locked.leads || []), ...(locked.members || [])];
+          if (team.some((row) => row.employee?.reportingManagerId !== payload.managerEmployeeId)) {
+            throw new ConflictError('Every project team lead and member must report to the new project manager');
+          }
+          changes.managerEmployeeId = payload.managerEmployeeId;
+        }
+        return model.updateProject(id, changes);
+      },
+      'Failed to update project'
+    );
   }
 
   async deactivateProject(id, actor) {
@@ -466,36 +551,37 @@ class TasksService {
   }
 
   async addProjectLead(projectId, employeeId, actor) {
-    const { project } = await this.requireManagedProject(projectId, actor);
-    if (!project.managerEmployeeId) {
-      throw new ConflictError('Set a project manager before adding team leads');
-    }
-    const employee = await tasksModel.findEmployee({ id: employeeId });
-    this.assertActiveEmployee(employee, 'Team lead');
-    if (employee.id === project.managerEmployeeId) {
-      throw new ConflictError('The project manager cannot also be a team lead on the same project');
-    }
-    if (!isActiveLogin(employee) || loginRole(employee) !== SYSTEM_ROLE_CODES.TEAM_LEAD) {
-      throw new ConflictError('A project team lead must have the TEAM_LEAD login role');
-    }
-    this.assertReportsToProjectManager(employee, project);
-    if (this.isProjectLead(project, employee) || this.isProjectMember(project, employee)) {
-      throw new ConflictError('This employee is already on the project team');
-    }
+    const updated = await this.changeProjectTeam(projectId, actor, async (model, project) => {
+      if (!project.managerEmployeeId) {
+        throw new ConflictError('Set a project manager before adding team leads');
+      }
+      const employee = await model.findEmployee({ id: employeeId });
+      this.assertActiveEmployee(employee, 'Team lead');
+      if (employee.id === project.managerEmployeeId) {
+        throw new ConflictError('The project manager cannot also be a team lead on the same project');
+      }
+      if (!isActiveLogin(employee) || loginRole(employee) !== SYSTEM_ROLE_CODES.TEAM_LEAD) {
+        throw new ConflictError('A project team lead must have the TEAM_LEAD login role');
+      }
+      this.assertReportsToProjectManager(employee, project);
+      if (this.isProjectLead(project, employee) || this.isProjectMember(project, employee)) {
+        throw new ConflictError('This employee is already on the project team');
+      }
+      return model.addProjectLead({ projectId, employeeId });
+    }, 'Failed to add project team lead');
     logger.info('Project team lead added', { projectId, employeeId, actorId: actor.id });
-    return tasksModel.addProjectLead({ projectId, employeeId });
+    return updated;
   }
 
   async removeProjectLead(projectId, employeeId, actor) {
-    const { project } = await this.requireManagedProject(projectId, actor);
-    if (!this.isProjectLead(project, { id: employeeId })) {
-      throw new NotFoundError('Project team lead not found');
-    }
-    const members = await tasksModel.countMembersUnderLead(projectId, employeeId);
-    if (members > 0) {
-      throw new ConflictError('Move or remove this team lead\'s members before removing the team lead');
-    }
-    return tasksModel.removeProjectLead({ projectId, employeeId });
+    const { project, movedMembers } = await this.changeProjectTeam(projectId, actor, async (model, locked) => {
+      if (!this.isProjectLead(locked, { id: employeeId })) {
+        throw new NotFoundError('Project team lead not found');
+      }
+      return model.removeProjectLead({ projectId, employeeId });
+    }, 'Failed to remove project team lead');
+    logger.info('Project team lead removed', { projectId, employeeId, movedMembers, actorId: actor.id });
+    return project;
   }
 
   assertProjectMemberCandidate(employee, project) {
@@ -509,63 +595,73 @@ class TasksService {
     }
   }
 
-  async addProjectMember(projectId, payload, actor) {
-    const { project } = await this.requireManagedProject(projectId, actor);
-    const employeeIds = payload.employeeIds || [payload.employeeId];
-    const lead = (project.leads || []).find((row) => row.employeeId === payload.leadEmployeeId);
+  assertUsableLead(project, leadEmployeeId) {
+    const lead = (project.leads || []).find((row) => row.employeeId === leadEmployeeId);
     if (!lead) {
       throw new NotFoundError('Project team lead not found');
     }
     if (!lead.employee?.isActive) {
       throw new ConflictError('Cannot place a member under an inactive team lead');
     }
+  }
 
-    const employees = await tasksModel.findEmployeesByIds(employeeIds);
-    if (employees.length !== employeeIds.length) {
-      throw new NotFoundError(employeeIds.length === 1 ? 'Employee not found' : 'One or more employees were not found');
-    }
-    for (const employee of employees) {
-      this.assertProjectMemberCandidate(employee, project);
-    }
+  async addProjectMember(projectId, payload, actor) {
+    const employeeIds = payload.employeeIds || [payload.employeeId];
+    const leadEmployeeId = payload.leadEmployeeId || null;
+    const updated = await this.changeProjectTeam(projectId, actor, async (model, project) => {
+      if (leadEmployeeId) {
+        this.assertUsableLead(project, leadEmployeeId);
+      } else if (!project.managerEmployeeId) {
+        throw new ConflictError('Set a project manager before adding members');
+      }
 
-    logger.info('Project members added', {
-      projectId,
-      employeeIds,
-      leadEmployeeId: payload.leadEmployeeId,
-      actorId: actor.id,
-    });
-    return tasksModel.addProjectMembers({
-      projectId,
-      employeeIds,
-      leadEmployeeId: payload.leadEmployeeId,
-    });
+      const employees = await model.findEmployeesByIds(employeeIds);
+      if (employees.length !== employeeIds.length) {
+        throw new NotFoundError(employeeIds.length === 1 ? 'Employee not found' : 'One or more employees were not found');
+      }
+      for (const employee of employees) {
+        this.assertProjectMemberCandidate(employee, project);
+      }
+      return model.addProjectMembers({ projectId, employeeIds, leadEmployeeId });
+    }, 'Failed to add project member');
+    logger.info('Project members added', { projectId, employeeIds, leadEmployeeId, actorId: actor.id });
+    return updated;
   }
 
   async updateProjectMember(projectId, employeeId, payload, actor) {
-    const { project } = await this.requireManagedProject(projectId, actor);
-    if (!this.isProjectMember(project, { id: employeeId })) {
-      throw new NotFoundError('Project member not found');
-    }
-    const lead = (project.leads || []).find((row) => row.employeeId === payload.leadEmployeeId);
-    if (!lead) {
-      throw new NotFoundError('Project team lead not found');
-    }
-    if (payload.leadEmployeeId === employeeId) {
-      throw new ConflictError('A member cannot lead themselves on the project');
-    }
-    return tasksModel.updateProjectMember({
-      projectId,
-      employeeId,
-      leadEmployeeId: payload.leadEmployeeId,
-    });
+    const leadEmployeeId = payload.leadEmployeeId || null;
+    const updated = await this.changeProjectTeam(projectId, actor, async (model, project) => {
+      const member = (project.members || []).find((row) => row.employeeId === employeeId);
+      if (!member) {
+        throw new NotFoundError('Project member not found');
+      }
+      if (leadEmployeeId === employeeId) {
+        throw new ConflictError('A member cannot lead themselves on the project');
+      }
+      if (leadEmployeeId && leadEmployeeId !== member.leadEmployeeId) {
+        this.assertUsableLead(project, leadEmployeeId);
+      }
+      const result = await model.updateProjectMember({ projectId, employeeId, leadEmployeeId });
+      if (!result) {
+        throw new NotFoundError('Project member not found');
+      }
+      return result;
+    }, 'Failed to update project member');
+    logger.info('Project member moved', { projectId, employeeId, leadEmployeeId, actorId: actor.id });
+    return updated;
   }
 
   async removeProjectMember(projectId, employeeId, actor) {
-    const { project } = await this.requireManagedProject(projectId, actor);
-    if (!this.isProjectMember(project, { id: employeeId })) {
-      throw new NotFoundError('Project member not found');
-    }
-    return tasksModel.removeProjectMember({ projectId, employeeId });
+    return this.changeProjectTeam(projectId, actor, async (model, project) => {
+      if (!this.isProjectMember(project, { id: employeeId })) {
+        throw new NotFoundError('Project member not found');
+      }
+      const result = await model.removeProjectMember({ projectId, employeeId });
+      if (!result) {
+        throw new NotFoundError('Project member not found');
+      }
+      return result;
+    }, 'Failed to remove project member');
   }
 
   async createTask(payload, actor) {
@@ -676,30 +772,55 @@ class TasksService {
     if (!actorEmployee) {
       throw new NotFoundError('No employee record is linked to this login');
     }
-    if (!canAssignOthers(actor)) {
+    // Without a project this lists exactly who can be assigned on a non-project task.
+    if (!canAssignWithoutProject(actor) || !actorEmployee.isActive) {
       return [actorEmployee];
     }
-    const projectIds =
-      actor.roleCode === SYSTEM_ROLE_CODES.MANAGER
-        ? await tasksModel.listManagedProjectIds(actorEmployee.id)
-        : await tasksModel.listLedProjectIds(actorEmployee.id);
-    const ids = new Set([actorEmployee.id]);
-    for (const projectId of projectIds) {
-      const project = await tasksModel.findProjectById(projectId);
-      if (!project?.isActive) {
-        continue;
-      }
-      for (const id of this.assignableIdsForActor(project, actor, actorEmployee)) {
-        ids.add(id);
-      }
-    }
-    const employees = await tasksModel.findEmployeesByIds([...ids]);
-    return employees.filter((row) => row.isActive);
+    const reports = await tasksModel.findDirectReports(actorEmployee.id);
+    return [actorEmployee, ...reports.filter((row) => row.id !== actorEmployee.id)];
   }
 
   async getTaskById(id, actor) {
     const { task } = await this.loadVisibleTask(id, actor, { detail: true });
     return task;
+  }
+
+  async assertProjectChange(task, nextProjectId, actor, actorEmployee) {
+    const personal =
+      task.assignScope === 'PERSONAL' && task.assignees.every((row) => row.employeeId === actorEmployee?.id);
+    const shared = !isCompanyWide(actor) && !personal;
+
+    if (nextProjectId) {
+      const project = await this.assertUsableProject(nextProjectId, actor);
+      const participants = this.projectParticipantIds(project);
+      if (task.assignees.some((row) => !participants.has(row.employeeId))) {
+        throw new ConflictError('Every current assignee must belong to the new project team');
+      }
+      if (shared && nextProjectId !== task.projectId) {
+        const allowed = this.assignableIdsForActor(project, actor, actorEmployee);
+        if (
+          !this.canAssignOnProject(project, actor, actorEmployee) ||
+          task.assignees.some((row) => !allowed.has(row.employeeId))
+        ) {
+          throw new ForbiddenError('You can only move this task to a project where you can assign these people');
+        }
+      }
+      return;
+    }
+
+    if (!task.projectId || !shared || task.assignScope === 'DEPARTMENT') {
+      return;
+    }
+    if (!canAssignWithoutProject(actor)) {
+      throw new ConflictError('A project task cannot be moved off its project');
+    }
+    if (task.createdByUserId !== actor.id) {
+      throw new ForbiddenError('Only the manager who created this task can move it off its project');
+    }
+    this.assertActiveManager(actorEmployee);
+    if (task.assignees.some((row) => !row.employee || !this.isDirectReportOrSelf(row.employee, actorEmployee))) {
+      throw new ConflictError('Every current assignee must report to you before this task can leave its project');
+    }
   }
 
   async updateTask(id, payload, actor) {
@@ -708,15 +829,7 @@ class TasksService {
       throw new ForbiddenError('You cannot update this task');
     }
     if (payload.projectId !== undefined) {
-      if (payload.projectId) {
-        const project = await this.assertUsableProject(payload.projectId, actor);
-        const allowed = this.projectParticipantIds(project);
-        if (task.assignees.some((row) => !allowed.has(row.employeeId))) {
-          throw new ConflictError('Every current assignee must belong to the new project team');
-        }
-      } else if (task.assignScope !== 'PERSONAL' && task.assignScope !== 'DEPARTMENT' && !isCompanyWide(actor)) {
-        throw new ConflictError('A project task cannot be moved off its project');
-      }
+      await this.assertProjectChange(task, payload.projectId || null, actor, actorEmployee);
     }
     const nextStart = payload.startDate !== undefined ? payload.startDate : formatDateOnly(task.startDate);
     const nextDue = payload.dueDate !== undefined ? payload.dueDate : formatDateOnly(task.dueDate);
@@ -734,7 +847,8 @@ class TasksService {
         ...(payload.dueDate !== undefined ? { dueDate: payload.dueDate } : {}),
       },
       actor.id,
-      { action: 'UPDATED', detail: Object.keys(payload).join(',') }
+      { action: 'UPDATED', detail: Object.keys(payload).join(',') },
+      unchangedTaskGuard(task, { assignees: payload.projectId !== undefined })
     );
     if (!updated) {
       throw new NotFoundError('Task not found');
@@ -755,7 +869,12 @@ class TasksService {
       id,
       { status: 'CANCELLED', cancelledAt: new Date(), cancelledByUserId: actor.id },
       actor.id,
-      { action: 'CANCELLED', detail: task.title }
+      { action: 'CANCELLED', detail: task.title },
+      (current) => {
+        if (current.status === 'CANCELLED') {
+          throw new ConflictError('Task is already cancelled');
+        }
+      }
     );
   }
 
@@ -808,7 +927,16 @@ class TasksService {
       actor,
       actorEmployee
     );
-    return tasksModel.addAssignee({ taskId: id, employeeId, actorUserId: actor.id });
+    // A non-project personal task that now includes someone else is a shared task.
+    const becomesShared =
+      !task.projectId && !isCompanyWide(actor) && task.assignScope === 'PERSONAL' && employeeId !== actorEmployee?.id;
+    return tasksModel.addAssignee({
+      taskId: id,
+      employeeId,
+      actorUserId: actor.id,
+      guard: unchangedTaskGuard(task),
+      assignScope: becomesShared ? 'USERS' : undefined,
+    });
   }
 
   async removeAssignee(id, employeeId, actor) {
@@ -822,7 +950,12 @@ class TasksService {
     if (task.assignees.length === 1) {
       throw new ConflictError('A task must keep at least one assignee');
     }
-    return tasksModel.removeAssignee({ taskId: id, employeeId, actorUserId: actor.id });
+    return tasksModel.removeAssignee({
+      taskId: id,
+      employeeId,
+      actorUserId: actor.id,
+      guard: unchangedTaskGuard(task),
+    });
   }
 
   async addChecklistItem(id, title, actor) {

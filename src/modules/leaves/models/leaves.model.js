@@ -1,3 +1,4 @@
+const { scopeEmployees, scopeRecords } = require('../../../common/security/team-scope');
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { ConflictError } = require('../../../common/errors/AppError');
@@ -127,9 +128,9 @@ class LeavesModel {
     }
   }
 
-  async findEmployee(where) {
+  async findEmployee(where, scope) {
     try {
-      return await this.db.employee.findFirst({ where: scopedWhere(where), select: employeeSelect });
+      return await this.db.employee.findFirst({ where: scopedWhere(scopeEmployees(where, scope)), select: employeeSelect });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee');
     }
@@ -221,7 +222,12 @@ class LeavesModel {
             },
             include: { shift: true },
           });
+          const holidays = await tx.holiday.findMany({
+            where: { companyId: requireCompanyId(), date: { gte: toDateOnly(fromDate), lte: toDateOnly(toDate) } },
+            select: { date: true },
+          });
           const counted = countLeaveDays({
+            holidays: holidays.map((holiday) => formatDateOnly(holiday.date)),
             from: fromDate,
             to: toDate,
             dayPart,
@@ -291,6 +297,7 @@ class LeavesModel {
               dayPart,
               hours: dayPart === 'HOURLY' ? hours : null,
               days: counted.days,
+              chargedDates: counted.chargedDates.map(toDateOnly),
               reason,
               createdByUserId: actorId,
             },
@@ -305,7 +312,7 @@ class LeavesModel {
     }
   }
 
-  async decideRequest({ id, approve, note, actorId }) {
+  async decideRequest({ id, approve, note, actorId, authorize }) {
     try {
       return await this.db.$transaction(
         async (tx) => {
@@ -317,15 +324,23 @@ class LeavesModel {
             return { status: 'missing' };
           }
           await assertMonthsOpen(tx, requireCompanyId(), formatDateOnly(current.fromDate), formatDateOnly(current.toDate));
-          await this.lockEmployee(tx, current.employeeId);
+          const employee = await this.lockEmployee(tx, current.employeeId);
+          if (!employee) {
+            return { status: 'missing' };
+          }
+          // The reporting manager may have changed since the check before this transaction.
+          if (authorize) {
+            authorize(employee);
+          }
           const [locked] = await tx.$queryRaw`
-            SELECT id, status FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE
+            SELECT id, status, days FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE
           `;
           if (!locked || locked.status !== 'PENDING') {
             return { status: 'not_pending' };
           }
 
-          const days = amount(current.days);
+          // A holiday change can adjust days while this request waits for the lock.
+          const days = amount(locked.days);
           const year = Number(formatDateOnly(current.fromDate).slice(0, 4));
           if (current.leaveType.isPaid) {
             const [balance] = await tx.$queryRaw`
@@ -383,13 +398,13 @@ class LeavesModel {
           await assertMonthsOpen(tx, requireCompanyId(), formatDateOnly(current.fromDate), formatDateOnly(current.toDate));
           await this.lockEmployee(tx, current.employeeId);
           const [locked] = await tx.$queryRaw`
-            SELECT id, status FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE
+            SELECT id, status, days FROM leave_requests WHERE id = ${id}::uuid FOR UPDATE
           `;
           if (!locked || !['PENDING', 'APPROVED'].includes(locked.status)) {
             return { status: 'not_cancellable' };
           }
 
-          const days = amount(current.days);
+          const days = amount(locked.days);
           const year = Number(formatDateOnly(current.fromDate).slice(0, 4));
           if (current.leaveType.isPaid) {
             const [balance] = await tx.$queryRaw`
@@ -448,9 +463,9 @@ class LeavesModel {
     await attendanceModel.recalculateInTransaction(tx, employee, from, to < today ? to : today);
   }
 
-  async findRequestById(id) {
+  async findRequestById(id, scope) {
     try {
-      return await this.db.leaveRequest.findFirst({ where: scopedWhere({ id }), include: requestInclude });
+      return await this.db.leaveRequest.findFirst({ where: scopedWhere(scopeRecords({ id }, scope)), include: requestInclude });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch leave request');
     }

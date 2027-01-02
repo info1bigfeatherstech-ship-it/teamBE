@@ -162,11 +162,14 @@ function classifyWorkedDay(countedMinutes, scheduledMinutes, policy) {
  * Builds one attendance day from the punches that belong to this shift date.
  * Returns null when the shift has not started and nobody has punched yet.
  */
-function calculateAttendanceDay({ date, shift, punches, leave = null, now = new Date(), policy = env.attendance }) {
+function calculateAttendanceDay({ date, shift, punches, leave: approvedLeave = null, holiday = null, now = new Date(), policy = env.attendance }) {
   const resolved = resolvePolicy(policy);
   const { start, end, length } = shiftWindow(date, shift);
   const scheduledMinutes = length - shift.breakMinutes;
   const isWeeklyOff = shift.weeklyOffDays.includes(weekdayOf(date));
+  // A holiday is a day off like a weekly off, and leave is never charged on it.
+  const isDayOff = isWeeklyOff || Boolean(holiday);
+  const leave = holiday ? null : approvedLeave;
 
   const times = punches.map((punch) => new Date(punch.punchedAt)).sort((a, b) => a - b);
   const checkInAt = times[0] || null;
@@ -183,17 +186,19 @@ function calculateAttendanceDay({ date, shift, punches, leave = null, now = new 
 
   let lateMinutes = 0;
   let earlyLeaveMinutes = 0;
-  if (!isWeeklyOff && checkInAt) {
+  if (!isDayOff && checkInAt) {
     const late = minutesBetween(start, checkInAt);
     lateMinutes = late > shift.graceMinutes ? late : 0;
   }
-  if (!isWeeklyOff && checkOutAt) {
+  if (!isDayOff && checkOutAt) {
     earlyLeaveMinutes = Math.max(minutesBetween(checkOutAt, end), 0);
   }
 
   let status;
   if (isWeeklyOff) {
     status = ATTENDANCE_STATUS.WEEKLY_OFF;
+  } else if (holiday) {
+    status = ATTENDANCE_STATUS.HOLIDAY;
   } else if (leave && !checkInAt) {
     status = statusWithoutPunch(leave);
   } else if (!shiftOver) {
@@ -221,12 +226,13 @@ function calculateAttendanceDay({ date, shift, punches, leave = null, now = new 
     shiftEndsAt: end,
     isFinalized: shiftOver,
     punchCount: times.length,
-    scheduledMinutes: isWeeklyOff ? 0 : scheduledMinutes,
+    scheduledMinutes: isDayOff ? 0 : scheduledMinutes,
     workedMinutes,
     lateMinutes,
     earlyLeaveMinutes: status === ATTENDANCE_STATUS.LEAVE ? 0 : earlyLeaveMinutes,
     leaveRequestId: leave?.id || null,
     leaveDayPart: leave?.dayPart || null,
+    holidayId: holiday?.id || null,
     calculatedAt: now,
   };
 }

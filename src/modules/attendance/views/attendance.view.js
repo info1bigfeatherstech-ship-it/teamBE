@@ -40,6 +40,7 @@ function one(record) {
     earlyLeaveMinutes: record.earlyLeaveMinutes,
     leaveRequestId: record.leaveRequestId,
     leaveDayPart: record.leaveDayPart,
+    holiday: record.holiday ? { id: record.holiday.id, name: record.holiday.name } : null,
     employee: employee(record.employee),
     shift: record.shift || null,
     calculatedAt: record.calculatedAt,

@@ -1,3 +1,4 @@
+const { resolveTeamScope, scopeRecords } = require('../../../common/security/team-scope');
 const correctionsModel = require('../models/corrections.model');
 const correctionsConstants = require('../constants/corrections.constants');
 const { parsePunchedAt } = require('../../punches/utils/punch-time');
@@ -110,15 +111,19 @@ class CorrectionsService {
     return correction;
   }
 
-  async getById(id) {
-    const correction = await correctionsModel.findById(id);
+  async getById(id, actor) {
+    const correction = await correctionsModel.findById(id, await resolveTeamScope(actor));
     if (!correction) {
       throw new NotFoundError('Correction not found');
     }
     return correction;
   }
 
-  async list(query = {}) {
+  async listVisible(query, actor) {
+    return this.list(query, await resolveTeamScope(actor));
+  }
+
+  async list(query = {}, scope) {
     const pagination = getPagination(query);
     const where = {};
     if (query.employeeId) {
@@ -135,7 +140,7 @@ class CorrectionsService {
     }
 
     const { items, total } = await correctionsModel.findMany({
-      where,
+      where: scopeRecords(where, scope),
       skip: pagination.skip,
       take: pagination.take,
       orderBy: [{ [query.sortBy || 'createdAt']: query.sortOrder || 'desc' }, { id: 'asc' }],

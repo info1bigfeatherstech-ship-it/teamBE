@@ -1,3 +1,4 @@
+const { scopeRecords } = require('../../../common/security/team-scope');
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { toDateOnly, formatDateOnly, addDays } = require('../../shifts/utils/shift-time');
@@ -37,9 +38,9 @@ class PunchesModel {
     return { module: moduleName, persistence: 'ready' };
   }
 
-  async findById(id) {
+  async findById(id, scope) {
     try {
-      return await this.db.punch.findFirst({ where: scopedWhere({ id }), include: punchInclude });
+      return await this.db.punch.findFirst({ where: scopedWhere(scopeRecords({ id }, scope)), include: punchInclude });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch punch');
     }

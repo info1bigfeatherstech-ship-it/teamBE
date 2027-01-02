@@ -23,7 +23,7 @@ class EmployeesController {
   });
 
   list = asyncHandler(async (req, res) => {
-    const result = await employeesService.listEmployees(req.validated.query);
+    const result = await employeesService.listEmployees(req.validated.query, req.user);
     return success(res, {
       message: 'Employees fetched successfully',
       data: employeesView.many(result.items),
@@ -32,7 +32,7 @@ class EmployeesController {
   });
 
   getById = asyncHandler(async (req, res) => {
-    const employee = await employeesService.getEmployeeById(req.validated.params.id);
+    const employee = await employeesService.getVisibleEmployee(req.validated.params.id, req.user);
     return success(res, {
       message: 'Employee fetched successfully',
       data: employeesView.one(employee),

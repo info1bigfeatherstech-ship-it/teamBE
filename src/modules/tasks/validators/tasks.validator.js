@@ -108,8 +108,13 @@ function requireAssignees(body, ctx) {
   if (scope === 'DEPARTMENT' && !body.departmentId) {
     ctx.addIssue({ code: 'custom', path: ['departmentId'], message: 'departmentId is required when assignScope is DEPARTMENT' });
   }
-  if (scope === 'TEAM' && !body.projectId) {
-    ctx.addIssue({ code: 'custom', path: ['projectId'], message: 'projectId is required when assignScope is TEAM' });
+  // Whether TEAM needs a project depends on the caller's role, so the service decides that.
+  if (scope === 'TEAM' && !body.projectId && body.assigneeIds?.length) {
+    ctx.addIssue({
+      code: 'custom',
+      path: ['assigneeIds'],
+      message: 'TEAM assigns everyone. Use assignScope USERS to choose specific people',
+    });
   }
   if (scope !== 'DEPARTMENT' && body.departmentId) {
     ctx.addIssue({ code: 'custom', path: ['departmentId'], message: 'departmentId is only allowed when assignScope is DEPARTMENT' });
@@ -297,7 +302,8 @@ const addProjectMemberSchema = z.object({
         .max(MAX_PROJECT_MEMBERS, `A request cannot add more than ${MAX_PROJECT_MEMBERS} members`)
         .refine((ids) => new Set(ids).size === ids.length, 'employeeIds cannot contain duplicates')
         .optional(),
-      leadEmployeeId: uuid('Team lead employee id'),
+      // Omitted or null places the members directly under the project manager.
+      leadEmployeeId: uuid('Team lead employee id').nullable().optional(),
     })
     .superRefine((body, ctx) => {
       const hasSingle = Boolean(body.employeeId);
@@ -316,7 +322,8 @@ const addProjectMemberSchema = z.object({
 
 const updateProjectMemberSchema = z.object({
   body: z.object({
-    leadEmployeeId: uuid('Team lead employee id'),
+    // Required here so an empty body cannot move a member by accident. Null means the project manager.
+    leadEmployeeId: uuid('Team lead employee id').nullable(),
   }),
   params: z.object({
     id: uuid('Project id'),

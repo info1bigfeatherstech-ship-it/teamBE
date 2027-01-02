@@ -44,7 +44,7 @@ class LeavesController {
   });
 
   getBalances = asyncHandler(async (req, res) => {
-    const result = await leavesService.getBalances(req.validated.query.employeeId, req.validated.query.year);
+    const result = await leavesService.getVisibleBalances(req.validated.query.employeeId, req.validated.query.year, req.user);
     return success(res, { message: 'Leave balances fetched successfully', data: leavesView.balances(result) });
   });
 
@@ -73,7 +73,7 @@ class LeavesController {
   });
 
   list = asyncHandler(async (req, res) => {
-    const result = await leavesService.listRequests(req.validated.query);
+    const result = await leavesService.listVisible(req.validated.query, req.user);
     return success(res, {
       message: 'Leave requests fetched successfully',
       data: leavesView.requests(result.items),
@@ -82,7 +82,7 @@ class LeavesController {
   });
 
   getById = asyncHandler(async (req, res) => {
-    const request = await leavesService.getRequestById(req.validated.params.id);
+    const request = await leavesService.getVisibleRequest(req.validated.params.id, req.user);
     return success(res, { message: 'Leave request fetched successfully', data: leavesView.request(request) });
   });
 

@@ -1,5 +1,8 @@
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
+const { AppError, ConflictError, NotFoundError } = require('../../../common/errors/AppError');
+const logger = require('../../../config/logger');
+const { MAX_ASSIGNEES } = require('../constants/tasks.constants');
 const { scopedWhere, withCompanyId, requireCompanyId } = require('../../../common/tenant/context');
 const { toDateOnly } = require('../../shifts/utils/shift-time');
 const { deriveTaskStatus } = require('../utils/task-progress');
@@ -57,9 +60,77 @@ const taskDetailInclude = {
   },
 };
 
+function mapWriteError(error, fallbackMessage) {
+  if (error instanceof AppError) {
+    return error;
+  }
+  const code = error?.code || error?.meta?.code;
+  const cause = error?.meta?.driverAdapterError?.cause;
+  if (
+    ['P2028', 'P2034', '40P01', '40001'].includes(code) ||
+    ['40P01', '40001'].includes(cause?.originalCode) ||
+    cause?.kind === 'TransactionWriteConflict' ||
+    /deadlock detected|could not serialize/i.test(error?.message || '')
+  ) {
+    logger.warn('Task write hit a lock conflict or timeout', { fallbackMessage, code });
+    return new ConflictError('This record is being updated by someone else. Nothing was changed, please try again');
+  }
+  return mapPrismaError(error, fallbackMessage);
+}
+
+const WRITE_OPTIONS = { timeout: 10000, maxWait: 5000 };
+
 class TasksModel {
+  constructor(tx = null) {
+    this.tx = tx;
+  }
+
   get db() {
-    return getRequiredPrisma();
+    return this.tx || getRequiredPrisma();
+  }
+
+  /**
+   * Serializes team changes on one project. `work` receives a model bound to the
+   * transaction and the project as read after the lock was taken.
+   */
+  async withLockedProject(projectId, work, fallbackMessage = 'Failed to update project team') {
+    const companyId = requireCompanyId();
+    try {
+      return await this.db.$transaction(async (tx) => {
+        await tx.$queryRaw`
+          SELECT id FROM task_projects
+          WHERE id = ${projectId}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
+        `;
+        const bound = new TasksModel(tx);
+        return work(bound, await bound.findProjectById(projectId));
+      }, WRITE_OPTIONS);
+    } catch (error) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('This employee is already on the project team');
+      }
+      throw mapWriteError(error, fallbackMessage);
+    }
+  }
+
+  /** Locks a task row so assignee and project changes cannot interleave. */
+  async lockTask(tx, id) {
+    const companyId = requireCompanyId();
+    await tx.$queryRaw`
+      SELECT id FROM tasks WHERE id = ${id}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
+    `;
+    return tx.task.findFirst({ where: { id, companyId }, include: { assignees: true } });
+  }
+
+  async findDirectReports(managerEmployeeId) {
+    try {
+      return await this.db.employee.findMany({
+        where: scopedWhere({ reportingManagerId: managerEmployeeId, isActive: true }),
+        select: employeeSelect,
+        orderBy: [{ firstName: 'asc' }, { lastName: 'asc' }, { id: 'asc' }],
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch direct reports');
+    }
   }
 
   async getStatus(moduleName) {
@@ -240,31 +311,35 @@ class TasksModel {
     }
   }
 
+  /** Call inside withLockedProject. The lead's members move directly under the project manager. */
   async removeProjectLead({ projectId, employeeId }) {
     try {
+      const moved = await this.db.taskProjectMember.updateMany({
+        where: scopedWhere({ projectId, leadEmployeeId: employeeId }),
+        data: { leadEmployeeId: null },
+      });
       const deleted = await this.db.taskProjectLead.deleteMany({
         where: scopedWhere({ projectId, employeeId }),
       });
       if (deleted.count === 0) {
-        return null;
+        throw new NotFoundError('Project team lead not found');
       }
-      return this.findProjectById(projectId);
+      return { project: await this.findProjectById(projectId), movedMembers: moved.count };
     } catch (error) {
       throw mapPrismaError(error, 'Failed to remove project team lead');
     }
   }
 
-  async addProjectMember({ projectId, employeeId, leadEmployeeId }) {
-    return this.addProjectMembers({ projectId, employeeIds: [employeeId], leadEmployeeId });
-  }
-
-  async addProjectMembers({ projectId, employeeIds, leadEmployeeId }) {
+  async addProjectMembers({ projectId, employeeIds, leadEmployeeId = null }) {
     try {
       await this.db.taskProjectMember.createMany({
         data: employeeIds.map((employeeId) => withCompanyId({ projectId, employeeId, leadEmployeeId })),
       });
-      return this.findProjectById(projectId);
+      return await this.findProjectById(projectId);
     } catch (error) {
+      if (error?.code === 'P2002') {
+        throw new ConflictError('This employee is already on the project team');
+      }
       throw mapPrismaError(error, 'Failed to add project member');
     }
   }
@@ -295,16 +370,6 @@ class TasksModel {
       return this.findProjectById(projectId);
     } catch (error) {
       throw mapPrismaError(error, 'Failed to remove project member');
-    }
-  }
-
-  async countMembersUnderLead(projectId, leadEmployeeId) {
-    try {
-      return await this.db.taskProjectMember.count({
-        where: scopedWhere({ projectId, leadEmployeeId }),
-      });
-    } catch (error) {
-      throw mapPrismaError(error, 'Failed to count project members');
     }
   }
 
@@ -376,12 +441,15 @@ class TasksModel {
     }
   }
 
-  async updateTask(id, data, actorUserId, activity) {
+  async updateTask(id, data, actorUserId, activity, guard) {
     try {
       return await this.db.$transaction(async (tx) => {
-        const existing = await tx.task.findFirst({ where: { id, companyId: requireCompanyId() } });
+        const existing = await this.lockTask(tx, id);
         if (!existing) {
           return null;
+        }
+        if (guard) {
+          guard(existing);
         }
         await tx.task.updateMany({
           where: { id, companyId: requireCompanyId() },
@@ -406,15 +474,28 @@ class TasksModel {
           where: { id, companyId: requireCompanyId() },
           include: taskDetailInclude,
         });
-      });
+      }, WRITE_OPTIONS);
     } catch (error) {
-      throw mapPrismaError(error, 'Failed to update task');
+      throw mapWriteError(error, 'Failed to update task');
     }
   }
 
-  async addAssignee({ taskId, employeeId, actorUserId }) {
+  async addAssignee({ taskId, employeeId, actorUserId, guard, assignScope }) {
     try {
       return await this.db.$transaction(async (tx) => {
+        const existing = await this.lockTask(tx, taskId);
+        if (!existing) {
+          throw new NotFoundError('Task not found');
+        }
+        if (guard) {
+          guard(existing);
+        }
+        if (existing.assignees.some((row) => row.employeeId === employeeId)) {
+          throw new ConflictError('This employee is already assigned');
+        }
+        if (existing.assignees.length >= MAX_ASSIGNEES) {
+          throw new ConflictError(`A task cannot have more than ${MAX_ASSIGNEES} assignees`);
+        }
         await tx.taskAssignee.create({
           data: {
             companyId: requireCompanyId(),
@@ -427,7 +508,7 @@ class TasksModel {
         });
         await tx.task.updateMany({
           where: { id: taskId, companyId: requireCompanyId() },
-          data: { status: deriveTaskStatus(assignees) },
+          data: { status: deriveTaskStatus(assignees), ...(assignScope ? { assignScope } : {}) },
         });
         await tx.taskActivity.create({
           data: {
@@ -442,15 +523,28 @@ class TasksModel {
           where: { id: taskId, companyId: requireCompanyId() },
           include: taskDetailInclude,
         });
-      });
+      }, WRITE_OPTIONS);
     } catch (error) {
-      throw mapPrismaError(error, 'Failed to add assignee');
+      throw mapWriteError(error, 'Failed to add assignee');
     }
   }
 
-  async removeAssignee({ taskId, employeeId, actorUserId }) {
+  async removeAssignee({ taskId, employeeId, actorUserId, guard }) {
     try {
       return await this.db.$transaction(async (tx) => {
+        const existing = await this.lockTask(tx, taskId);
+        if (!existing) {
+          throw new NotFoundError('Task not found');
+        }
+        if (guard) {
+          guard(existing);
+        }
+        if (!existing.assignees.some((row) => row.employeeId === employeeId)) {
+          throw new NotFoundError('Assignee not found');
+        }
+        if (existing.assignees.length === 1) {
+          throw new ConflictError('A task must keep at least one assignee');
+        }
         await tx.taskAssignee.deleteMany({
           where: { taskId, employeeId, companyId: requireCompanyId() },
         });
@@ -474,9 +568,9 @@ class TasksModel {
           where: { id: taskId, companyId: requireCompanyId() },
           include: taskDetailInclude,
         });
-      });
+      }, WRITE_OPTIONS);
     } catch (error) {
-      throw mapPrismaError(error, 'Failed to remove assignee');
+      throw mapWriteError(error, 'Failed to remove assignee');
     }
   }
 

@@ -23,7 +23,7 @@ class AttendanceController {
   });
 
   list = asyncHandler(async (req, res) => {
-    const result = await attendanceService.list(req.validated.query);
+    const result = await attendanceService.listVisible(req.validated.query, req.user);
     return success(res, {
       message: 'Attendance fetched successfully',
       data: attendanceView.many(result.items),
@@ -32,7 +32,7 @@ class AttendanceController {
   });
 
   summary = asyncHandler(async (req, res) => {
-    const result = await attendanceService.summary(req.validated.query);
+    const result = await attendanceService.summaryVisible(req.validated.query, req.user);
     return success(res, {
       message: 'Attendance summary fetched successfully',
       data: attendanceView.summaries(result.items),
@@ -66,7 +66,7 @@ class AttendanceController {
   });
 
   getById = asyncHandler(async (req, res) => {
-    const record = await attendanceService.getById(req.validated.params.id);
+    const record = await attendanceService.getById(req.validated.params.id, req.user);
     return success(res, {
       message: 'Attendance record fetched successfully',
       data: attendanceView.detail(record),

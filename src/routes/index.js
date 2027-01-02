@@ -16,6 +16,7 @@ const attendanceModule = require('../modules/attendance');
 const correctionsModule = require('../modules/corrections');
 const leavesModule = require('../modules/leaves');
 const monthsModule = require('../modules/months');
+const holidaysModule = require('../modules/holidays');
 const payrollModule = require('../modules/payroll');
 const tasksModule = require('../modules/tasks');
 const dashboardModule = require('../modules/dashboard');
@@ -40,6 +41,7 @@ const moduleRouters = [
   { path: correctionsModule.routePrefix, router: correctionsModule.routes },
   { path: leavesModule.routePrefix, router: leavesModule.routes },
   { path: monthsModule.routePrefix, router: monthsModule.routes },
+  { path: holidaysModule.routePrefix, router: holidaysModule.routes },
   { path: payrollModule.routePrefix, router: payrollModule.routes },
   { path: tasksModule.routePrefix, router: tasksModule.routes },
   { path: dashboardModule.routePrefix, router: dashboardModule.routes },

@@ -41,7 +41,7 @@ class CorrectionsController {
   });
 
   list = asyncHandler(async (req, res) => {
-    const result = await correctionsService.list(req.validated.query);
+    const result = await correctionsService.listVisible(req.validated.query, req.user);
     return success(res, {
       message: 'Corrections fetched successfully',
       data: correctionsView.many(result.items),
@@ -50,7 +50,7 @@ class CorrectionsController {
   });
 
   getById = asyncHandler(async (req, res) => {
-    const correction = await correctionsService.getById(req.validated.params.id);
+    const correction = await correctionsService.getById(req.validated.params.id, req.user);
     return success(res, {
       message: 'Correction fetched successfully',
       data: correctionsView.one(correction),

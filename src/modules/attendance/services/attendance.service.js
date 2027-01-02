@@ -1,3 +1,4 @@
+const { resolveTeamScope, scopeEmployees, scopeRecords } = require('../../../common/security/team-scope');
 const attendanceModel = require('../models/attendance.model');
 const attendanceConstants = require('../constants/attendance.constants');
 const { daysInRange, monthRange, buildPunchTimeline } = require('../utils/attendance-calculator');
@@ -57,6 +58,8 @@ function emptySummary(employee) {
     presentDays: 0,
     lateDays: 0,
     weeklyOffWorkedDays: 0,
+    holidayDays: 0,
+    holidayWorkedDays: 0,
     leaveDays: 0,
     workedMinutes: 0,
     lateMinutes: 0,
@@ -64,7 +67,7 @@ function emptySummary(employee) {
   };
 }
 
-function buildSummaries({ employees, groups, lateDays, weeklyOffWorked }, shortDayCredit = 0.75) {
+function buildSummaries({ employees, groups, lateDays, weeklyOffWorked, holidayWorked = [] }, shortDayCredit = 0.75) {
   const byEmployee = new Map(employees.map((employee) => [employee.id, emptySummary(employee)]));
 
   for (const group of groups) {
@@ -88,6 +91,10 @@ function buildSummaries({ employees, groups, lateDays, weeklyOffWorked }, shortD
     byEmployee.get(row.employeeId).weeklyOffWorkedDays = row._count._all;
   }
 
+  for (const row of holidayWorked) {
+    byEmployee.get(row.employeeId).holidayWorkedDays = row._count._all;
+  }
+
   return [...byEmployee.values()].map((summary) => ({
     ...summary,
     presentDays:
@@ -95,6 +102,7 @@ function buildSummaries({ employees, groups, lateDays, weeklyOffWorked }, shortD
       summary.counts[ATTENDANCE_STATUS.HALF_DAY] * 0.5 +
       summary.counts[ATTENDANCE_STATUS.SHORT_DAY] * shortDayCredit,
     leaveDays: summary.counts[ATTENDANCE_STATUS.LEAVE],
+    holidayDays: summary.counts[ATTENDANCE_STATUS.HOLIDAY],
   }));
 }
 
@@ -229,15 +237,15 @@ class AttendanceService {
     }
   }
 
-  async loadDetail(id, ownerId) {
-    let detail = await attendanceModel.findDetailById(id);
+  async loadDetail(id, ownerId, scope) {
+    let detail = await attendanceModel.findDetailById(id, scope);
     // Another employee's record is reported as missing so ids cannot be probed.
     if (!detail || (ownerId && detail.record.employeeId !== ownerId)) {
       throw new NotFoundError('Attendance record not found');
     }
     if (!detail.record.isFinalized && detail.record.shiftEndsAt <= new Date()) {
       await this.refreshEndedShifts({ id });
-      detail = await attendanceModel.findDetailById(id);
+      detail = await attendanceModel.findDetailById(id, scope);
       if (!detail) {
         throw new NotFoundError('Attendance record not found');
       }
@@ -250,25 +258,34 @@ class AttendanceService {
     };
   }
 
-  async getById(id) {
-    return this.loadDetail(id);
+  async getById(id, actor) {
+    return this.loadDetail(id, null, await resolveTeamScope(actor));
   }
 
-  async list(query = {}) {
+  async listVisible(query, actor) {
+    return this.list(query, await resolveTeamScope(actor));
+  }
+
+  async summaryVisible(query, actor) {
+    return this.summary(query, await resolveTeamScope(actor));
+  }
+
+  async list(query = {}, scope) {
     const pagination = getPagination(query);
     const range = resolveListRange(query);
-    const where = { date: dateRange(range.from, range.to) };
+    const filters = { date: dateRange(range.from, range.to) };
 
     if (query.employeeId) {
-      where.employeeId = query.employeeId;
+      filters.employeeId = query.employeeId;
     }
     if (query.departmentId) {
-      where.employee = { departmentId: query.departmentId };
+      filters.employee = { departmentId: query.departmentId };
     }
-    await this.refreshEndedShifts({ ...where });
+    await this.refreshEndedShifts(scopeRecords({ ...filters }, scope));
     if (query.status) {
-      where.status = query.status;
+      filters.status = query.status;
     }
+    const where = scopeRecords(filters, scope);
 
     const { items, total } = await attendanceModel.findMany({
       where,
@@ -286,19 +303,19 @@ class AttendanceService {
     };
   }
 
-  async summary(query = {}) {
+  async summary(query = {}, scope) {
     const pagination = getPagination(query);
     const range = resolveSummaryRange(query);
-    const employeeWhere = {
+    const employeeWhere = scopeEmployees({
       ...(query.employeeId ? { id: query.employeeId } : {}),
       ...(query.departmentId ? { departmentId: query.departmentId } : {}),
-    };
+    }, scope);
 
-    await this.refreshEndedShifts({
+    await this.refreshEndedShifts(scopeRecords({
       date: dateRange(range.from, range.to),
       ...(query.employeeId ? { employeeId: query.employeeId } : {}),
       ...(query.departmentId ? { employee: { departmentId: query.departmentId } } : {}),
-    });
+    }, scope));
     const result = await attendanceModel.summarize({
       employeeWhere,
       dateRange: dateRange(range.from, range.to),

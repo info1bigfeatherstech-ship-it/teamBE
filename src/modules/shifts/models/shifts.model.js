@@ -1,3 +1,4 @@
+const { scopeEmployees } = require('../../../common/security/team-scope');
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { ConflictError } = require('../../../common/errors/AppError');
@@ -182,14 +183,25 @@ class ShiftsModel {
     }
   }
 
-  async findEmployeeById(id) {
+  async findEmployeeById(id, scope) {
     try {
       return await this.db.employee.findFirst({
-        where: scopedWhere({ id }),
+        where: scopedWhere(scopeEmployees({ id }, scope)),
         select: { id: true, isActive: true, dateOfJoining: true },
       });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee');
+    }
+  }
+
+  async findHolidayOnDate(dateOnly) {
+    try {
+      return await this.db.holiday.findFirst({
+        where: scopedWhere({ date: toDateOnly(dateOnly) }),
+        select: { id: true, name: true },
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch holiday for date');
     }
   }
 

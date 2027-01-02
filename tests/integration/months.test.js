@@ -134,9 +134,12 @@ describe('Months API', () => {
   });
 
   it('refuses to close the current or a future month', async () => {
-    const current = await send('post', '/2026-12/close').send({});
+    const today = require('../../src/modules/shifts/utils/shift-time').todayInCompany();
+    const [year, month] = today.split('-').map(Number);
+    const nextMonth = new Date(Date.UTC(year, month, 1)).toISOString().slice(0, 7);
+    const current = await send('post', `/${today.slice(0, 7)}/close`).send({});
     assert.equal(current.status, 409, JSON.stringify(current.body));
-    const future = await send('post', '/2027-01/close').send({});
+    const future = await send('post', `/${nextMonth}/close`).send({});
     assert.equal(future.status, 409, JSON.stringify(future.body));
     assert.equal((await send('post', `/${MONTH}/reopen`).send({ reason: 'Need to fix punches' })).status, 409);
   });

@@ -1,6 +1,6 @@
 # Team Centro API for Frontend
 
-Frontend and developer handoff for Auth, Companies, Settings, Designations, Employees, Shifts, Punches, Attendance, Corrections, Leaves, Months, and Tasks. This file is the API contract for the current backend. Keep it with the product so a later developer can implement the same screens without reading the source.
+Frontend and developer handoff for Auth, Companies, Settings, Designations, Employees, Shifts, Punches, Attendance, Corrections, Leaves, Months, Holidays, and Tasks. This file is the API contract for the current backend. Keep it with the product so a later developer can implement the same screens without reading the source.
 
 Base URL: `http://localhost:4001/api/v1`
 
@@ -52,13 +52,15 @@ An employee can exist without a login. Create an employee's login with the emplo
 
 | API | ADMIN | HR | MANAGER | TEAM_LEAD | EMPLOYEE |
 |---|---|---|---|---|---|
-| Read departments, designations, employees | Yes | Yes | Yes | No | No |
-| Create, update, deactivate them | Yes | Yes | No | No | No |
-| Read shifts, punches, attendance, corrections | Yes | Yes | Yes | No | No |
+| Read departments, designations | Yes | Yes | Yes | No | No |
+| Read employees | Yes | Yes | Own team | No | No |
+| Create, update, deactivate departments, designations, employees | Yes | Yes | No | No | No |
+| Read shifts | Yes | Yes | Yes | No | No |
+| Read shift assignments, punches, attendance, corrections | Yes | Yes | Own team | No | No |
 | Manage shifts, record punches, calculate attendance, correct punches | Yes | Yes | No | No | No |
 | Read leave types | Yes | Yes | Yes | Yes | Yes |
 | Manage leave types, balances, and requests for others | Yes | Yes | No | No | No |
-| Read leave requests and balances | Yes | Yes | Yes | No | No |
+| Read leave requests and balances | Yes | Yes | Own team | No | No |
 | Approve or reject a direct report's leave | Yes | Yes | Yes | No | No |
 | Approve or reject own leave | No | No | No | No | No |
 | Give an employee login the `EMPLOYEE`, `TEAM_LEAD`, or `MANAGER` role | Yes | Yes | No | No | No |
@@ -70,6 +72,8 @@ An employee can exist without a login. Create an employee's login with the emplo
 | Apply, view, and cancel own pending leave with `/leaves/me` | Yes | Yes | Yes | Yes | Yes |
 | Read months and close an ended month | Yes | Yes | No | No | No |
 | Reopen a closed month | Yes | No | No | No | No |
+| Read holidays | Yes | Yes | Yes | Yes | Yes |
+| Add, edit, delete holidays | Yes | Yes | No | No | No |
 | Read own company with `/companies/me` | Yes | Yes | Yes | Yes | Yes |
 | Create, list, or update companies | No | No | No | No | No |
 | Read own company settings | Yes | Yes | Yes | Yes | Yes |
@@ -84,6 +88,15 @@ Company APIs above are for a company login. `PLATFORM_ADMIN` creates and manages
 `MANAGER` and `EMPLOYEE` receive `403` on write calls. Missing or expired login receives `401`. A record from another company returns `404`. Lists never include another company's rows.
 
 The backend scopes every company request, rejects cross-company foreign keys, and uses PostgreSQL row-level security as a second lock. The frontend still sends only the logged-in company's ids.
+
+### Manager team access
+
+"Own team" means the manager's own employee record plus the employees whose `reportingManagerId` is that manager. Indirect reports are not included. It covers `/employees`, `/attendance`, `/attendance/summary`, `/punches`, `/corrections`, `/leaves`, `/leaves/balances`, and `/shifts/assignments`.
+
+- Lists contain only team records. Filtering by an employee outside the team returns an empty list.
+- Opening a record outside the team returns `404`. Approving or rejecting leave outside the team also returns `404`.
+- A manager login without an active employee record sees empty lists and gets `404` on single records.
+- A change of reporting manager applies on the next request.
 
 ## Common response
 
@@ -156,8 +169,8 @@ If a call returns `403` with `code: "PASSWORD_CHANGE_REQUIRED"`, open the change
 12. Correction screen: ADMIN or HR adds a missing punch, ignores a wrong punch, or restores an ignored punch. Reason is required.
 13. Employee self-service: show `/attendance/me`, `/attendance/me/summary`, `/corrections/me`, `/leaves/me`, and `/leaves/me/balances`. `TEAM_LEAD` uses the same self-service calls.
 14. Leave screen: allocate yearly paid balances, then approve or reject pending requests. Approved leave updates attendance. `MANAGER` approves only a direct report. `TEAM_LEAD` cannot approve leave.
-15. Project team screen: manager creates a project, adds one or more team leads, then adds members under a lead. Use `GET /tasks/projects/:id` to show the team.
-16. Tasks screen: list visible tasks, create a personal or assigned task, update own progress, and add checklist items, comments, and proof links. Load projects from `GET /tasks/projects`. For an assign form, load `GET /tasks/assignees?projectId=`.
+15. Project team screen: manager creates a project and adds members. Team leads are optional: a member sits under a lead or directly under the manager. Use `GET /tasks/projects/:id` to show the team.
+16. Tasks screen: list visible tasks, create a personal or assigned task, update own progress, and add checklist items, comments, and proof links. Load projects from `GET /tasks/projects`. For an assign form, load `GET /tasks/assignees?projectId=`, or `GET /tasks/assignees` for a task without a project.
 
 Dropdown calls:
 
@@ -170,7 +183,7 @@ Dropdown calls:
 | Shift | `GET /shifts?isActive=true&pageSize=100` |
 | Leave type | `GET /leaves/types?isActive=true&pageSize=100` |
 | User to link, for ADMIN | `GET /users?linked=false&isActive=true&search=<employee-email>` |
-| Task assignee | `GET /tasks/assignees?projectId=` |
+| Task assignee | `GET /tasks/assignees?projectId=` on a project, `GET /tasks/assignees` without one |
 | Task project | `GET /tasks/projects?isActive=true&pageSize=100` |
 
 `GET /roles` returns every role to ADMIN and only `EMPLOYEE`, `TEAM_LEAD`, and `MANAGER` to HR. For HR, `GET /roles/:id` returns `404` for any other role. Only ADMIN can call `/users` and `/roles` write APIs. Creating an employee login does not use `/users`; it uses the employee API.
@@ -855,11 +868,12 @@ Newest assignment comes first. `effectiveTo: null` means the assignment is open.
   "weekday": 0,
   "weekdayName": "Sunday",
   "isWeeklyOff": true,
+  "holiday": null,
   "assignment": { "id": "uuid" }
 }
 ```
 
-`assignment` is the full assignment object. Returns `404` when the employee does not exist or has no shift on that date.
+`assignment` is the full assignment object. `holiday` is `{ "id", "name" }` on a company holiday. Returns `404` when the employee does not exist or has no shift on that date.
 
 ## Punches
 
@@ -984,6 +998,7 @@ One record exists per employee per day. Attendance updates when a punch is recor
 | `ABSENT` | No punch, or worked less than the company's half-day percent when short-day attendance is off, or less than the short-day percent when it is on |
 | `MISSING_PUNCH` | Only one distinct punch, unless the company sets `attendanceSinglePunchStatus` to `ABSENT` or `HALF_DAY` |
 | `WEEKLY_OFF` | Weekly off day. Work done on that day is still stored |
+| `HOLIDAY` | Company holiday on a working day. Work is stored with no late or early leave minutes |
 | `LEAVE` | Approved full-day leave and no punch that day |
 | `HALF_DAY` | Also used when approved half-day leave has no punch |
 | `SHORT_DAY` | Also used when approved short or hourly leave has no punch |
@@ -1070,6 +1085,7 @@ The range can be at most 93 days. `meta` also returns the `from` and `to` that w
   "earlyLeaveMinutes": 0,
   "leaveRequestId": null,
   "leaveDayPart": null,
+  "holiday": null,
   "employee": {
     "id": "employee-uuid",
     "employeeCode": "EMP-001",
@@ -1098,6 +1114,7 @@ The range can be at most 93 days. `meta` also returns the `from` and `to` that w
 | `lastPunchAt`, `lastPunchTime` | Latest punch of the day, during and after the shift |
 | `shiftEndsAt` | Time when this day's shift ends |
 | `isFinalized` | `false` while the shift is running, `true` after it has ended |
+| `holiday` | `{ "id", "name" }` when the date is a company holiday, otherwise `null` |
 
 While a shift is running, the same fields look like this:
 
@@ -1186,7 +1203,8 @@ Only employees with attendance records in the range are listed.
     "WEEKLY_OFF": 4,
     "MISSING_PUNCH": 1,
     "IN_PROGRESS": 1,
-    "LEAVE": 1
+    "LEAVE": 1,
+    "HOLIDAY": 0
   },
   "totalDays": 28,
   "finalizedDays": 27,
@@ -1194,6 +1212,8 @@ Only employees with attendance records in the range are listed.
   "presentDays": 20.5,
   "lateDays": 3,
   "weeklyOffWorkedDays": 0,
+  "holidayDays": 0,
+  "holidayWorkedDays": 0,
   "leaveDays": 1,
   "workedMinutes": 9800,
   "lateMinutes": 45,
@@ -1201,9 +1221,9 @@ Only employees with attendance records in the range are listed.
 }
 ```
 
-`employee` has the same fields as in the attendance object. `presentDays` counts each `HALF_DAY` as 0.5 and each `SHORT_DAY` as the company's `attendanceShortDayCredit` (default 0.75). `leaveDays` counts `LEAVE` days. `leaveRequestId` and `leaveDayPart` are set when an approved leave covers that date.
+`employee` has the same fields as in the attendance object. `presentDays` counts each `HALF_DAY` as 0.5 and each `SHORT_DAY` as the company's `attendanceShortDayCredit` (default 0.75). `leaveDays` counts `LEAVE` days. `holidayDays` counts `HOLIDAY` days. `leaveRequestId` and `leaveDayPart` are set when an approved leave covers that date.
 
-`counts` and `totalDays` include every day. `workedMinutes`, `lateMinutes`, `earlyLeaveMinutes`, `lateDays`, and `weeklyOffWorkedDays` include only finalized days. `pendingDays` is the number of days still running.
+`counts` and `totalDays` include every day. `workedMinutes`, `lateMinutes`, `earlyLeaveMinutes`, `lateDays`, `weeklyOffWorkedDays`, and `holidayWorkedDays` include only finalized days. `pendingDays` is the number of days still running.
 
 ### Own attendance
 
@@ -1223,7 +1243,7 @@ Ignored punches are left out of attendance calculation and the punch timeline. T
 
 A recorded punch is never edited or deleted. ADMIN and HR correct attendance by adding a missing punch, ignoring a wrong punch, or restoring an ignored punch. Each action stores a reason and recalculates that day's attendance immediately.
 
-MANAGER can read corrections. An employee can read only their own corrections. Only ADMIN and HR can create them.
+MANAGER can read corrections for their own team. An employee can read only their own corrections. Only ADMIN and HR can create them.
 
 ### Add a missing punch
 
@@ -1348,7 +1368,7 @@ Leave types `CL`, `SL`, and `EL` are paid. `LWP` is unpaid. Paid leave uses a ye
 
 A pending request holds `pending` days. It does not change attendance. Approval moves those days to `used` and recalculates attendance up to today. Rejection or cancellation of a pending request releases `pending`. Cancellation of an approved request returns `used` and recalculates attendance again.
 
-Weekly offs inside the range are not charged. Every date in the range still needs a shift. A request can cover at most 31 calendar days and cannot cross a calendar year.
+Weekly offs and company holidays inside the range are not charged. Every date in the range still needs a shift. A request can cover at most 31 calendar days and cannot cross a calendar year.
 
 Day parts:
 
@@ -1473,7 +1493,7 @@ Any login can list and read types.
 
 `GET /leaves/balances?employeeId=<id>&year=2026`
 
-`ADMIN`, `HR`, and `MANAGER` can read any employee. The employee reads own balances from `GET /leaves/me/balances?year=2026`.
+`ADMIN` and `HR` can read any employee. `MANAGER` can read only their own team. The employee reads own balances from `GET /leaves/me/balances?year=2026`.
 
 ```json
 {
@@ -1580,11 +1600,13 @@ On an 8-hour scheduled day both examples charge `0.25`. The response includes `h
   "dayPart": "FULL",
   "hours": null,
   "days": 2,
+  "chargedDates": ["2026-12-30", "2026-12-31"],
   "reason": "Family function at home",
   "status": "PENDING",
   "decisionNote": null,
   "decidedAt": null,
   "cancelledAt": null,
+  "cancellationReason": null,
   "employee": {
     "id": "employee-uuid",
     "employeeCode": "EMP-001",
@@ -1618,7 +1640,7 @@ On an 8-hour scheduled day both examples charge `0.25`. The response includes `h
 }
 ```
 
-`days` is the charged working days. Weekly offs in the range are not counted.
+`days` is the charged working days and `chargedDates` lists them. Weekly offs and holidays in the range are not counted. `cancellationReason` is filled when a new holiday cancelled the request.
 
 ### List and decide
 
@@ -1636,7 +1658,7 @@ On an 8-hour scheduled day both examples charge `0.25`. The response includes `h
 | `sortBy` | `fromDate`, `toDate`, `createdAt`, `status`, `days` | `createdAt` |
 | `sortOrder` | `asc` or `desc` | `desc` |
 
-`GET /leaves/:id` returns one request. `ADMIN`, `HR`, and `MANAGER` can call these.
+`GET /leaves/:id` returns one request. `ADMIN` and `HR` see every request. `MANAGER` sees only their own team.
 
 `POST /leaves/:id/approve`
 
@@ -1757,6 +1779,75 @@ Reads stay allowed.
 
 Only `ADMIN` can reopen. `HR` receives `403`. After reopen the month is writable again. Payroll should later use only `CLOSED` months.
 
+## Holidays
+
+| Method | URL | Who | Query or body |
+|---|---|---|---|
+| GET | `/holidays` | Every company role | Optional `year`, or both `from` and `to` (at most 366 days). Default is the current year |
+| GET | `/holidays/:id` | Every company role | Path id only |
+| POST | `/holidays` | ADMIN, HR | `date`, `name`, optional `description` |
+| PATCH | `/holidays/:id` | ADMIN, HR | Any of `date`, `name`, `description` |
+| DELETE | `/holidays/:id` | ADMIN, HR | Path id only |
+
+```json
+{ "date": "2027-01-26", "name": "Republic Day", "description": "National holiday" }
+```
+
+The list is sorted by date without pagination. `meta` has `from`, `to`, and `total`. Unknown body fields return `422`.
+
+Create, update, and delete return the holiday with an `impact` object. Reads omit `impact`.
+
+```json
+{
+  "id": "holiday-uuid",
+  "date": "2026-12-25",
+  "weekdayName": "Friday",
+  "name": "Christmas",
+  "description": null,
+  "createdBy": { "id": "user-uuid", "fullName": "Admin User" },
+  "updatedBy": null,
+  "createdAt": "2026-12-20T08:00:00.000Z",
+  "updatedAt": "2026-12-20T08:00:00.000Z",
+  "impact": {
+    "attendanceDaysUpdated": 40,
+    "leaveRequestsAdjusted": 1,
+    "leaveRequestsCancelled": 0,
+    "leaveChanges": [
+      {
+        "leaveRequestId": "uuid",
+        "employeeId": "uuid",
+        "employeeCode": "EMP-001",
+        "employeeName": "Rahul Sharma",
+        "leaveTypeCode": "CL",
+        "from": "2026-12-24",
+        "to": "2026-12-26",
+        "previousStatus": "APPROVED",
+        "status": "APPROVED",
+        "previousDays": 3,
+        "days": 2,
+        "balanceChange": 1
+      }
+    ]
+  }
+}
+```
+
+`balanceChange` is positive when days return to the balance and negative when days are charged.
+
+### Holiday rules
+
+- One holiday per date in each company. It applies to the whole company. `date` is `YYYY-MM-DD` between 2000 and 2100, `name` is 2-120 characters, `description` is up to 500.
+- Attendance on a holiday is `HOLIDAY`. Worked time is stored. Late, early leave, and scheduled minutes are 0. A holiday on the employee's weekly off stays `WEEKLY_OFF` and still carries `holiday`.
+- Leave does not charge holidays. A request with no working day left returns `409`.
+- Adding a holiday refunds that day on pending and approved leave. If no charged day is left, the request is cancelled and `cancellationReason` explains why.
+- Removing a holiday charges that day again on pending and approved leave that covers it. Requests cancelled earlier stay cancelled.
+- Moving a holiday applies both sides together. Inside one leave request the net change is 0.
+- Existing attendance for the affected dates is recalculated in the same transaction. Future dates pick up the holiday when they are calculated.
+- Any change to a holiday in a closed month returns `409`, including a rename. A change that would alter leave touching a closed month also returns `409`.
+- If an employee lacks the balance to re-charge a day, the whole change returns `409` and nothing is saved. Add balance or cancel that leave, then retry.
+- `503` means related attendance or leave was busy. Nothing was saved and the call can be retried.
+- A duplicate date returns `409` with `details.holidayId`. Leave conflicts return `details.leaveRequests` with up to 20 affected requests.
+
 ## Settings
 
 Each company has its own settings. `TEAMCENTRO` and a newly created company start with the same defaults. Changing settings does not rewrite a `CLOSED` month. The next attendance calculation on an open month uses the new attendance, leave, and timezone rules.
@@ -1860,7 +1951,7 @@ Default values for a new company come from `ATTENDANCE_FULL_DAY_PERCENT` and `AT
 
 ## Tasks
 
-Tasks are company work items. A project is a named team: one manager, one or more team leads, and members under those leads. Personal tasks can exist without a project. Assigning other people needs a project, except `ADMIN` or `HR` company-wide assign and department assign. One task can have many assignees, and each assignee keeps their own status and percent. `GET /tasks/status` is public. Every other tasks call needs `Authorization: Bearer <accessToken>` and a company login.
+Tasks are company work items. A project is a named team: one manager, optional team leads, and members. Each member sits under a team lead or directly under the manager, and one project can mix both. A project is optional on a task. Without a project, `ADMIN` and `HR` can assign anyone, `MANAGER` can assign direct reports, and `TEAM_LEAD` can only create a personal task. One task can have many assignees, and each assignee keeps their own status and percent. `GET /tasks/status` is public. Every other tasks call needs `Authorization: Bearer <accessToken>` and a company login.
 
 HR reporting and project work are separate:
 
@@ -1873,13 +1964,13 @@ HR reporting and project work are separate:
 | Role | See | Assign |
 |---|---|---|
 | ADMIN, HR | Every task in the company | Anyone in the company, a project team, or a department |
-| MANAGER | Own tasks, assigned tasks, and tasks on projects they manage | Themselves and people on a project they manage |
+| MANAGER | Own tasks, assigned tasks, and tasks on projects they manage | Themselves and people on a project they manage. Without a project: themselves and their direct reports |
 | TEAM_LEAD | Own tasks, assigned tasks, and tasks on projects they lead or belong to | Themselves and members under them on that project |
 | EMPLOYEE | Personal tasks, assigned tasks, and tasks on projects they belong to | Only themselves |
 
 Another manager cannot see a different manager's project or tasks. A hidden task or project id returns `404`, including an id from another company. Department assign is only for `ADMIN` and `HR`. An employee can create a personal task and cannot assign anyone else.
 
-`GET /tasks/assignees` returns the people the login is allowed to assign. Pass `projectId` to get that project's assign list. Use that list on the assign form.
+`GET /tasks/assignees` returns the people the login is allowed to assign. Pass `projectId` to get that project's assign list. Without `projectId` it returns the list for a non-project task: every active employee for ADMIN and HR, the manager followed by their active direct reports for MANAGER, and only themselves for TEAM_LEAD and EMPLOYEE. Use that list on the assign form.
 
 Statuses are `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`, and `CANCELLED`. The task status is derived from the assignees. If any assignee is `BLOCKED`, the task is `BLOCKED`. If every assignee is `DONE`, the task is `DONE`. `progressPercent` on the task is the average of assignee percents. Proof links are allowed only while that assignee, or the task, is `IN_PROGRESS`, `BLOCKED`, or `DONE`. Proof URLs must be `http` or `https`.
 
@@ -1891,9 +1982,9 @@ Statuses are `TODO`, `IN_PROGRESS`, `BLOCKED`, `DONE`, and `CANCELLED`. The task
 | GET | `/tasks/projects` | Company login | Optional: `page`, `pageSize`, `search`, `isActive`, `sortBy`, `sortOrder`. Non-admin logins see only projects they belong to |
 | POST | `/tasks/projects` | ADMIN, HR, MANAGER | Body: `name`, optional `description`. ADMIN or HR must send `managerEmployeeId`. A manager creates the project for themselves |
 | POST | `/tasks/projects/:id/leads` | ADMIN, HR, or the project manager | Body: `employeeId`. The employee must have `TEAM_LEAD` and report to the project manager |
-| DELETE | `/tasks/projects/:id/leads/:employeeId` | ADMIN, HR, or the project manager | Path: project id and team lead employee id. Remove that lead's members first |
-| POST | `/tasks/projects/:id/members` | ADMIN, HR, or the project manager | Body: `leadEmployeeId` and either `employeeId` or `employeeIds`. `employeeIds` adds 1-50 unique employees under that lead in one request. The whole request fails if any employee is invalid |
-| PATCH | `/tasks/projects/:id/members/:employeeId` | ADMIN, HR, or the project manager | Body: `leadEmployeeId` |
+| DELETE | `/tasks/projects/:id/leads/:employeeId` | ADMIN, HR, or the project manager | Path: project id and team lead employee id. That lead's members stay on the project and move directly under the manager |
+| POST | `/tasks/projects/:id/members` | ADMIN, HR, or the project manager | Body: either `employeeId` or `employeeIds`, and optional `leadEmployeeId`. Omit `leadEmployeeId` or send `null` to place members directly under the manager. `employeeIds` adds 1-50 unique employees in one request. The whole request fails if any employee is invalid |
+| PATCH | `/tasks/projects/:id/members/:employeeId` | ADMIN, HR, or the project manager | Body: `leadEmployeeId` (required). A lead id moves the member under that lead; `null` moves them directly under the manager |
 | DELETE | `/tasks/projects/:id/members/:employeeId` | ADMIN, HR, or the project manager | Path: project id and member employee id |
 | GET | `/tasks/projects/:id` | Company login who belongs to the project, or ADMIN/HR | Path: project id |
 | PATCH | `/tasks/projects/:id` | ADMIN, HR, or the project manager | Body: any of `name`, `description`, `isActive`. Only ADMIN or HR can send `managerEmployeeId` |
@@ -1923,7 +2014,7 @@ Create assignment fields:
 | `assignScope` | `PERSONAL`, `USERS`, `TEAM`, or `DEPARTMENT`. Omit it and send `assigneeIds` to use `USERS`. Omit both for a personal task |
 | `assigneeIds` | Required for `USERS`. 1-50 unique employee ids. Each id must be in the caller's assign scope |
 | `departmentId` | Required for `DEPARTMENT`. Only ADMIN or HR |
-| `projectId` | Required when a manager or team lead assigns other people, and when `assignScope` is `TEAM`. Must be an active project the caller can use |
+| `projectId` | Optional. Required when a team lead assigns other people, and when ADMIN or HR uses `TEAM`. Omit it or send `null` for a non-project task. Must be an active project the caller can use |
 | `startDate`, `dueDate` | Optional `YYYY-MM-DD`. `dueDate` cannot be before `startDate` |
 | `priority` | `LOW`, `MEDIUM`, `HIGH`, or `URGENT`. Default `MEDIUM` |
 
@@ -1941,6 +2032,34 @@ Create assignment fields:
 
 Success: `201`. The task is assigned to the logged-in employee.
 
+### Assign work without a project
+
+The frontend can show a "Project related task" toggle, on by default, for ADMIN, HR, and MANAGER. When it is on, require a project. When it is off, omit `projectId`. Do not offer this for TEAM_LEAD.
+
+One or several direct reports, as a manager:
+
+```json
+{
+  "title": "Update timesheets",
+  "assignScope": "USERS",
+  "assigneeIds": ["employee-uuid-1", "employee-uuid-2"]
+}
+```
+
+All active direct reports, as a manager. Do not send `assigneeIds`:
+
+```json
+{
+  "title": "Attend the monthly review",
+  "assignScope": "TEAM"
+}
+```
+
+- `TEAM` assigns up to 50 people and does not include the manager. `USERS` may include the manager.
+- `POST /tasks/:id/assignees` follows the same rule. If a manager adds someone to their own non-project personal task, its `assignScope` becomes `USERS`.
+- Only the creator, the assignees, ADMIN, and HR see a non-project task.
+- `PATCH /tasks/:id` with a `projectId` moves the task onto a project. Every assignee must be on that project and assignable by the caller. A manager who created a project task can send `projectId: null` to take it off the project when every assignee reports to them or is the manager.
+
 ### Create a project, add the team, then assign work
 
 The team lead and members must report to the project manager for HR. Create their employee records with that `reportingManagerId`, then give the lead a `TEAM_LEAD` login.
@@ -1956,7 +2075,7 @@ The team lead and members must report to the project manager for HR. Create thei
 
 A manager login can omit `managerEmployeeId`. ADMIN or HR must send it.
 
-`POST /tasks/projects/:id/leads`
+Optional. `POST /tasks/projects/:id/leads`
 
 ```json
 {
@@ -1986,6 +2105,16 @@ Several employees under the same team lead:
 
 Send `employeeId` or `employeeIds`, not both. `employeeIds` accepts 1-50 unique employee ids. If any id is missing, inactive, already on the project, or does not report to the project manager, the request fails and no member from that request is added.
 
+Members directly under the manager, with no team lead:
+
+```json
+{
+  "employeeIds": ["employee-uuid-1", "employee-uuid-2"]
+}
+```
+
+In the project response these members have `"lead": null`. Show them in their own group under the manager. Later, add a lead and move a member with `PATCH /tasks/projects/:id/members/:employeeId` and `{ "leadEmployeeId": "team-lead-uuid" }`. Send `{ "leadEmployeeId": null }` to move them back. Removing a lead moves that lead's members under the manager in the same step. Existing task assignments do not change.
+
 `POST /tasks`
 
 ```json
@@ -2003,7 +2132,7 @@ A manager can put the team lead and the members on the same task and then read e
 
 ### Assign a team or a department
 
-Team, for a manager or team lead. `projectId` is required:
+Team on a project, for a manager or team lead. `projectId` is required for a team lead:
 
 ```json
 {
@@ -2013,7 +2142,7 @@ Team, for a manager or team lead. `projectId` is required:
 }
 ```
 
-A manager's team on that project is the project team leads and members. A team lead's team is the members under them on that project.
+A manager's team on that project is the project team leads and all members, including members without a lead. A team lead's team is the members under them on that project.
 
 Department, ADMIN or HR only:
 
@@ -2172,7 +2301,12 @@ List calls return the same task shape without checklist, comments, or proofs, pl
 | Platform admin calls `/settings` | `403` |
 | Employee assigns another person | `403` |
 | Team lead assigns someone who is not a member under them on that project | `403` |
-| Manager or team lead assigns other people without `projectId` | `422` |
+| Team lead assigns other people without `projectId` | `422` |
+| Manager assigns someone who does not report to them without `projectId` | `403` |
+| Manager uses `TEAM` without `projectId` and has no active direct reports, or more than 50 | `409` |
+| `TEAM` without `projectId` sent with `assigneeIds`, or sent by ADMIN or HR | `422` |
+| Place a member under an inactive team lead | `409` |
+| Another request changed the same task or project at the same moment | `409`. Reload and retry |
 | Manager, team lead, or employee assigns a department | `403` |
 | Another manager reads a project or task they do not belong to | `404` |
 | Add a project team lead who does not have `TEAM_LEAD`, or a member who does not report to the project manager | `409` |
@@ -2203,5 +2337,5 @@ List calls return the same task shape without checklist, comments, or proofs, pl
 17. Leave request list with approve, reject, and cancel. Employee apply-leave form and own request list.
 18. Month close screen for ADMIN and HR: year list, blocker counts, close, and ADMIN reopen with a reason.
 19. Company settings screen for ADMIN and HR: timezone, attendance percents and short-day switch, break rule, repeat-punch minutes, single-punch status, half-day/short/hourly leave switches and charges, hourly max hours, and payroll day basis. Show the saved values on attendance and leave forms. Enable `SHORT` and `HOURLY` on the leave form only when the company and leave type allow them.
-20. Project team screen: create a project, add team leads, and add members under a lead. Show only projects the login belongs to, except ADMIN and HR.
-21. Tasks board or list with filters for status, project, assignee, due date, and overdue. Employee create form for a personal task. Manager and team-lead assign form loaded from `/tasks/assignees?projectId=`. ADMIN and HR department assign. Task detail with per-assignee progress, checklist, comments, proof links, and activity.
+20. Project team screen: create a project, add members directly under the manager or under optional team leads, and move members between them. Show only projects the login belongs to, except ADMIN and HR.
+21. Tasks board or list with filters for status, project, assignee, due date, and overdue. Employee create form for a personal task. Manager and team-lead assign form loaded from `/tasks/assignees?projectId=`. Manager non-project assign form loaded from `/tasks/assignees`. ADMIN and HR department assign. Task detail with per-assignee progress, checklist, comments, proof links, and activity.

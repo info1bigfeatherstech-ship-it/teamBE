@@ -1,3 +1,4 @@
+const { resolveTeamScope, scopeRecords } = require('../../../common/security/team-scope');
 const shiftsModel = require('../models/shifts.model');
 const shiftsConstants = require('../constants/shifts.constants');
 const {
@@ -204,7 +205,8 @@ class ShiftsService {
     return result.assignment;
   }
 
-  async listAssignments(query = {}) {
+  async listAssignments(query = {}, actor) {
+    const scope = await resolveTeamScope(actor);
     const pagination = getPagination(query);
     const where = {};
 
@@ -216,7 +218,7 @@ class ShiftsService {
     }
 
     const { items, total } = await shiftsModel.findAssignments({
-      where,
+      where: scopeRecords(where, scope),
       skip: pagination.skip,
       take: pagination.take,
     });
@@ -231,8 +233,8 @@ class ShiftsService {
     };
   }
 
-  async getShiftForEmployee(employeeId, date = todayInCompany()) {
-    const employee = await shiftsModel.findEmployeeById(employeeId);
+  async getShiftForEmployee(employeeId, date = todayInCompany(), actor) {
+    const employee = await shiftsModel.findEmployeeById(employeeId, await resolveTeamScope(actor));
     if (!employee) {
       throw new NotFoundError('Employee not found');
     }
@@ -248,6 +250,7 @@ class ShiftsService {
       date,
       weekday,
       isWeeklyOff: assignment.shift.weeklyOffDays.includes(weekday),
+      holiday: await shiftsModel.findHolidayOnDate(date),
       assignment,
     };
   }

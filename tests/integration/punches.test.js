@@ -145,7 +145,7 @@ describe('Punches API', () => {
     const noZone = await send('post', '').send(punchBody({ punchedAt: '2026-04-03T09:32:00' }));
     assert.equal(noZone.status, 422);
 
-    const future = await send('post', '').send(punchBody({ punchedAt: '2027-01-01T09:32:00+05:30' }));
+    const future = await send('post', '').send(punchBody({ punchedAt: new Date(Date.now() + 2 * 86400000).toISOString() }));
     assert.equal(future.status, 409);
 
     const early = await send('post', '').send(punchBody({ punchedAt: '2026-03-31T09:32:00+05:30' }));

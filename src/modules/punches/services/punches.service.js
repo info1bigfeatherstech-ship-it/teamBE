@@ -1,3 +1,4 @@
+const { resolveTeamScope, scopeRecords } = require('../../../common/security/team-scope');
 const punchesModel = require('../models/punches.model');
 const punchesConstants = require('../constants/punches.constants');
 const { officeDateOf, officeDayStart, officeDayEnd, parsePunchedAt } = require('../utils/punch-time');
@@ -56,15 +57,16 @@ class PunchesService {
     return result.punch;
   }
 
-  async getPunchById(id) {
-    const punch = await punchesModel.findById(id);
+  async getPunchById(id, actor) {
+    const punch = await punchesModel.findById(id, await resolveTeamScope(actor));
     if (!punch) {
       throw new NotFoundError('Punch not found');
     }
     return punch;
   }
 
-  async listPunches(query = {}) {
+  async listPunches(query = {}, actor) {
+    const scope = await resolveTeamScope(actor);
     const pagination = getPagination(query);
     const where = {};
 
@@ -94,7 +96,7 @@ class PunchesService {
     }
 
     const { items, total } = await punchesModel.findMany({
-      where,
+      where: scopeRecords(where, scope),
       skip: pagination.skip,
       take: pagination.take,
       orderBy: [{ [query.sortBy || 'punchedAt']: query.sortOrder || 'desc' }, { id: 'asc' }],

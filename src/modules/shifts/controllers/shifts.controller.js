@@ -65,7 +65,7 @@ class ShiftsController {
   });
 
   listAssignments = asyncHandler(async (req, res) => {
-    const result = await shiftsService.listAssignments(req.validated.query);
+    const result = await shiftsService.listAssignments(req.validated.query, req.user);
     return success(res, {
       message: 'Shift assignments fetched successfully',
       data: shiftsView.assignments(result.items),
@@ -76,7 +76,8 @@ class ShiftsController {
   current = asyncHandler(async (req, res) => {
     const result = await shiftsService.getShiftForEmployee(
       req.validated.params.employeeId,
-      req.validated.query.date
+      req.validated.query.date,
+      req.user
     );
     return success(res, {
       message: 'Employee shift fetched successfully',

@@ -19,6 +19,7 @@ const TENANT_MODELS = new Set([
   'LeaveBalance',
   'LeaveRequest',
   'AttendanceMonth',
+  'Holiday',
   'CompanySetting',
   'TaskProject',
   'TaskProjectLead',

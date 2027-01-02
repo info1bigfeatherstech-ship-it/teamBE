@@ -370,7 +370,7 @@ describe('Tasks API', () => {
 
     const teamWithoutProject = await request(app)
       .post('/api/v1/tasks')
-      .set(authHeader(tokens.MANAGER))
+      .set(authHeader(tokens.TEAM_LEAD))
       .send({ title: `${RUN} team without project`, assignScope: 'TEAM' });
     assert.equal(teamWithoutProject.status, 422);
 

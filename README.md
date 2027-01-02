@@ -64,6 +64,7 @@ Route → Validator → Controller → Service → Model → Database
 | `corrections` | HR punch corrections and audit history |
 | `leaves` | Leave types, balances, requests |
 | `months` | Attendance month close, blockers, and reopen |
+| `holidays` | Company holiday calendar |
 | `payroll` | Salary, deductions, payslips |
 | `tasks` | Tasks and projects |
 | `dashboard` | Summary widgets |
@@ -241,7 +242,7 @@ All `/users` routes require `ADMIN`. `POST /users` is for standalone logins and 
 
 ## Employees APIs
 
-`ADMIN` and `HR` can read and write. `MANAGER` can only read.
+`ADMIN` and `HR` can read and write. `MANAGER` can only read their own record and direct reports. The same team limit applies to shift assignments, punches, attendance, corrections, and leave. A record outside the team returns `404`.
 
 `HR` can give employee logins only the `EMPLOYEE`, `TEAM_LEAD`, or `MANAGER` role, and `GET /roles` shows HR only those roles. Only `ADMIN` can change the email of, deactivate, or reactivate an employee whose login has any other role. `TEAM_LEAD` leads project work and assigns members on those projects. It does not get manager leave or attendance authority. Reporting for leave stays Employee → `MANAGER`.
 
@@ -274,13 +275,13 @@ Times are office time in `Asia/Kolkata`, written as `HH:mm`. If `endTime` is ear
 | DELETE | `/shifts/:id` | Deactivate shift |
 | POST | `/shifts/assignments` | Assign a shift to an employee from a date |
 | GET | `/shifts/assignments` | Assignment history |
-| GET | `/shifts/assignments/current/:employeeId` | Shift on a date, and whether that date is a weekly off |
+| GET | `/shifts/assignments/current/:employeeId` | Shift on a date, and whether that date is a weekly off or holiday |
 
 A new assignment closes the previous one on the day before. Timing cannot change after a shift has been assigned. A shift stays active while an active employee is still on it. Employee responses include `currentShift` for today in `Asia/Kolkata`.
 
 ## Punches APIs
 
-`ADMIN` and `HR` can record and read punches. `MANAGER` can only read. Punches are immutable.
+`ADMIN` and `HR` can record and read punches. `MANAGER` can only read their team. Punches are immutable.
 
 Until office machines are connected, `ADMIN` or `HR` records `SIMULATOR` or `MANUAL` punches. `TERMINAL` punches stay reserved for ZKTeco, eSSL, and Realtime adapters. Phone, GPS, and selfie punches are not accepted.
 
@@ -296,7 +297,7 @@ A shift assignment cannot start on or before a date that already has punches. A 
 
 ## Attendance APIs
 
-`ADMIN` and `HR` can calculate attendance. `MANAGER` can read it. Any login linked to an employee can read its own attendance.
+`ADMIN` and `HR` can calculate attendance. `MANAGER` can read their team. A company holiday is `HOLIDAY`. Any login linked to an employee can read its own attendance.
 
 Attendance is recalculated whenever a punch is recorded, and an hourly job closes the last three days of each active company in that company's timezone. The first punch is check-in. While the shift is running, `checkOutAt` stays `null` and the latest punch is shown in `lastPunchAt`. After the shift ends, the last punch becomes check-out and `isFinalized` becomes `true`. A job every 5 minutes finalizes ended shifts, and reads finalize them too. Summary time totals include only finalized days. Break follows the company's `attendanceBreakRule` (default `HALF_SHIFT`). Repeat punches inside `attendanceRepeatPunchMinutes` (default 1) are not check-out. A single distinct punch uses `attendanceSinglePunchStatus` (default `MISSING_PUNCH`). A full day needs the company's `attendanceFullDayPercent` (default 75) of scheduled minutes and a half day needs `attendanceHalfDayPercent` (default 40). If `attendanceShortDayEnabled` is true, a day at or above `attendanceShortDayPercent` and below the half-day percent is `SHORT_DAY`. Env percents are only the defaults used when a company is created. A shift that has not ended stays `IN_PROGRESS`. After a month is `CLOSED`, `POST /attendance/calculate` for a range that touches that month returns `409`. The hourly job skips closed dates. Reads stay allowed.
 
@@ -312,7 +313,7 @@ Attendance is recalculated whenever a punch is recorded, and an hourly job close
 
 ## Corrections APIs
 
-`ADMIN` and `HR` can correct punches. `MANAGER` can read corrections. Any login linked to an employee can read its own corrections.
+`ADMIN` and `HR` can correct punches. `MANAGER` can read their team's corrections. Any login linked to an employee can read its own corrections.
 
 A punch is never edited or deleted. Adding a missing punch creates a `MANUAL` punch. Ignoring a punch sets `isIgnored` so attendance skips it. Restoring brings it back. Each action needs a reason and recalculates that day's attendance. A correction on a `CLOSED` month returns `409`.
 
@@ -328,9 +329,9 @@ A punch is never edited or deleted. Adding a missing punch creates a `MANUAL` pu
 
 ## Leaves APIs
 
-Any login can read leave types. `ADMIN` and `HR` create, update, and deactivate leave types, and they manage balances and requests for others. `MANAGER` can read requests and approve or reject direct reports. Any login linked to an employee can apply, view, and cancel its own pending leave.
+Any login can read leave types. `ADMIN` and `HR` create, update, and deactivate leave types, and they manage balances and requests for others. `MANAGER` can read their team's requests and balances and approve or reject direct reports. Any login linked to an employee can apply, view, and cancel its own pending leave.
 
-Seeded types are `CL`, `SL`, `EL` (paid) and `LWP` (unpaid). `CL` allows short and hourly leave. A paid request holds yearly balance as `pending`. Approval moves it to `used` and recalculates attendance up to today. Weekly offs are not charged. A request cannot cross a calendar year, overlap another pending or approved request, or start before joining. Half-day, short, and hourly leave are one working day. `FIRST_HALF` and `SECOND_HALF` can share a date. `SHORT` and `HOURLY` cannot share a date with other leave. Half-day charges `leaveHalfDayCharge` (default 0.5). Short leave charges `leaveShortCharge` (default 0.25). Hourly leave charges `hours / scheduled hours`. If the company switch for that day part is false, the request returns `409`. Pending leave does not change attendance. Approved full-day leave with no punches becomes `LEAVE`. Approved half-day leave with no punches becomes `HALF_DAY`. Approved short or hourly leave with no punches becomes `SHORT_DAY`.
+Seeded types are `CL`, `SL`, `EL` (paid) and `LWP` (unpaid). `CL` allows short and hourly leave. A paid request holds yearly balance as `pending`. Approval moves it to `used` and recalculates attendance up to today. Weekly offs and holidays are not charged. A request cannot cross a calendar year, overlap another pending or approved request, or start before joining. Half-day, short, and hourly leave are one working day. `FIRST_HALF` and `SECOND_HALF` can share a date. `SHORT` and `HOURLY` cannot share a date with other leave. Half-day charges `leaveHalfDayCharge` (default 0.5). Short leave charges `leaveShortCharge` (default 0.25). Hourly leave charges `hours / scheduled hours`. If the company switch for that day part is false, the request returns `409`. Pending leave does not change attendance. Approved full-day leave with no punches becomes `LEAVE`. Approved half-day leave with no punches becomes `HALF_DAY`. Approved short or hourly leave with no punches becomes `SHORT_DAY`.
 
 | Method | Endpoint | Query or body | Who |
 |---|---|---|---|
@@ -401,6 +402,27 @@ POST /api/v1/months/2026-03/reopen
 
 The current month and a future month cannot be closed. Reopen needs a reason of 5-500 characters. `GET /months/:month` returns blockers while the month is not closed.
 
+## Holidays APIs
+
+| Method | URL | Who | Query or body |
+|---|---|---|---|
+| GET | `/holidays` | Every company role | Optional `year`, or both `from` and `to` (at most 366 days). Default is the current year |
+| GET | `/holidays/:id` | Every company role | Path id only |
+| POST | `/holidays` | ADMIN, HR | `date`, `name`, optional `description` |
+| PATCH | `/holidays/:id` | ADMIN, HR | Any of `date`, `name`, `description` |
+| DELETE | `/holidays/:id` | ADMIN, HR | Path id only |
+
+- One holiday per date in each company. It applies to the whole company. `date` is `YYYY-MM-DD` between 2000 and 2100, `name` is 2-120 characters, `description` is up to 500.
+- Attendance on a holiday is `HOLIDAY`. Worked time is stored. Late, early leave, and scheduled minutes are 0. A holiday on the employee's weekly off stays `WEEKLY_OFF` and still carries `holiday`.
+- Leave does not charge holidays. A request with no working day left returns `409`.
+- Adding a holiday refunds that day on pending and approved leave. If no charged day is left, the request is cancelled and `cancellationReason` explains why.
+- Removing a holiday charges that day again on pending and approved leave that covers it. Requests cancelled earlier stay cancelled.
+- Moving a holiday applies both sides together. Inside one leave request the net change is 0.
+- Existing attendance for the affected dates is recalculated in the same transaction. Future dates pick up the holiday when they are calculated.
+- Any change to a holiday in a closed month returns `409`, including a rename. A change that would alter leave touching a closed month also returns `409`.
+- If an employee lacks the balance to re-charge a day, the whole change returns `409` and nothing is saved. Add balance or cancel that leave, then retry.
+- `503` means related attendance or leave was busy. Nothing was saved and the call can be retried.
+
 ## Settings APIs
 
 Any company login can read settings. `ADMIN` and `HR` can update them. `PLATFORM_ADMIN` receives `403`. Each company sees only its own row.
@@ -455,19 +477,19 @@ Short-day percent must stay below half-day percent, and half-day percent must st
 
 ## Tasks APIs
 
-`GET /tasks/status` is public. Every other tasks call needs a company login. A project is a named team with one manager, one or more team leads, and members under those leads. Personal tasks can exist without a project. One task can have many assignees, and each assignee keeps their own status and percent.
+`GET /tasks/status` is public. Every other tasks call needs a company login. A project is a named team with one manager, optional team leads, and members who sit under a lead or directly under the manager. A project is optional on a task. One task can have many assignees, and each assignee keeps their own status and percent.
 
-`ADMIN` and `HR` see every company task and can assign a department. `MANAGER` sees and assigns projects they manage. `TEAM_LEAD` sees project tasks and assigns members under them on that project. `EMPLOYEE` can create a personal task and cannot assign anyone else. Another manager cannot see a different manager's projects or tasks. A hidden or cross-company id returns `404`. HR reporting stays Employee → `MANAGER` and is separate from project teams.
+`ADMIN` and `HR` see every company task and can assign a department. `MANAGER` sees and assigns projects they manage, and without a project can assign one, several, or all (`TEAM`) of their direct reports. `TEAM_LEAD` sees project tasks and assigns members under them on that project. `EMPLOYEE` can create a personal task and cannot assign anyone else. Another manager cannot see a different manager's projects or tasks. A hidden or cross-company id returns `404`. HR reporting stays Employee → `MANAGER` and is separate from project teams.
 
 | Method | Endpoint | Who | Query or body |
 |---|---|---|---|
 | GET | `/tasks/status` | Public | None |
 | GET | `/tasks/projects` | Company login | Optional list filters. Non-admin logins see projects they belong to |
 | POST | `/tasks/projects` | ADMIN, HR, MANAGER | `name`, optional `description`. ADMIN or HR send `managerEmployeeId` |
-| POST/DELETE | `/tasks/projects/:id/leads` | ADMIN, HR, or project manager | Add `employeeId`; remove by employee id after members are moved |
-| POST/PATCH/DELETE | `/tasks/projects/:id/members` | ADMIN, HR, or project manager | POST `leadEmployeeId` with `employeeId` or `employeeIds` (1-50). PATCH `leadEmployeeId`. DELETE by member employee id |
+| POST/DELETE | `/tasks/projects/:id/leads` | ADMIN, HR, or project manager | Add `employeeId`; remove by employee id; that lead's members move directly under the manager |
+| POST/PATCH/DELETE | `/tasks/projects/:id/members` | ADMIN, HR, or project manager | POST `employeeId` or `employeeIds` (1-50) with optional `leadEmployeeId` (omitted or `null` means directly under the manager). PATCH `leadEmployeeId` (id or `null`). DELETE by member employee id |
 | GET/PATCH/DELETE | `/tasks/projects/:id` | Company login who belongs to the project; write by ADMIN, HR, or project manager | PATCH any of `name`, `description`, `isActive`, and ADMIN/HR `managerEmployeeId` |
-| GET | `/tasks/assignees` | Company login | Optional `projectId` |
+| GET | `/tasks/assignees` | Company login | Optional `projectId`. Without it, lists who can be assigned on a non-project task |
 | GET | `/tasks/me` | Linked employee | Same filters as `GET /tasks` |
 | GET | `/tasks/team` | ADMIN, HR, MANAGER, TEAM_LEAD | Same filters as `GET /tasks` |
 | POST | `/tasks` | Company login | `title`, optional `assignScope`, `assigneeIds`, `departmentId`, `projectId`, dates, `priority` |

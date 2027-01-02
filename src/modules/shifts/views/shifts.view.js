@@ -62,6 +62,7 @@ function current(payload) {
     weekday: payload.weekday,
     weekdayName: WEEKDAY_NAMES[payload.weekday],
     isWeeklyOff: payload.isWeeklyOff,
+    holiday: payload.holiday ? { id: payload.holiday.id, name: payload.holiday.name } : null,
     assignment: assignment(payload.assignment),
   };
 }

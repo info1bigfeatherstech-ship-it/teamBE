@@ -1,3 +1,4 @@
+const { scopeEmployees } = require('../../../common/security/team-scope');
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { ConflictError, NotFoundError, ForbiddenError } = require('../../../common/errors/AppError');
@@ -124,9 +125,9 @@ class EmployeesModel {
     return login || null;
   }
 
-  async findById(id) {
+  async findById(id, scope) {
     try {
-      return await this.db.employee.findFirst({ where: scopedWhere({ id }), include: employeeInclude() });
+      return await this.db.employee.findFirst({ where: scopedWhere(scopeEmployees({ id }, scope)), include: employeeInclude() });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to fetch employee');
     }

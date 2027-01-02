@@ -1,3 +1,4 @@
+const { scopeRecords } = require('../../../common/security/team-scope');
 const { getRequiredPrisma } = require('../../../config/database');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 const { toDateOnly, formatDateOnly } = require('../../shifts/utils/shift-time');
@@ -51,6 +52,7 @@ const employeeSelect = {
 };
 
 const attendanceInclude = {
+  holiday: { select: { id: true, name: true } },
   employee: { select: employeeSelect },
   shift: {
     select: { id: true, name: true, code: true, startTime: true, endTime: true, crossesMidnight: true },
@@ -63,6 +65,39 @@ function assignmentOn(assignments, date) {
     const to = formatDateOnly(assignment.effectiveTo);
     return from <= date && (!to || to >= date);
   });
+}
+
+/** Loads the company-wide inputs once so many employees can share them. */
+async function loadCompanyContext(tx, companyId, from, to, policy) {
+  const closed = new Set(await closedMonthsIn(tx, companyId, from, to));
+  const company = await tx.company.findUnique({
+    where: { id: companyId },
+    select: { timezone: true, code: true },
+  });
+  if (!company) {
+    throw new ConflictError('Company is required to calculate attendance');
+  }
+  const holidays = await tx.holiday.findMany({
+    where: { companyId, date: { gte: toDateOnly(from), lte: toDateOnly(to) } },
+    select: { id: true, date: true },
+  });
+  return {
+    closed,
+    company,
+    holidays: new Map(holidays.map((holiday) => [formatDateOnly(holiday.date), holiday])),
+    policy: policy || (await settingsService.getAttendancePolicy(companyId)),
+  };
+}
+
+function groupByEmployee(items) {
+  const map = new Map();
+  for (const item of items) {
+    if (!map.has(item.employeeId)) {
+      map.set(item.employeeId, []);
+    }
+    map.get(item.employeeId).push(item);
+  }
+  return map;
 }
 
 class AttendanceModel {
@@ -145,15 +180,7 @@ class AttendanceModel {
     };
 
     const companyId = employeeCompanyId(employee);
-    const closed = new Set(await closedMonthsIn(tx, companyId, start, to));
-    const company = await tx.company.findUnique({
-      where: { id: companyId },
-      select: { timezone: true, code: true },
-    });
-    if (!company) {
-      throw new ConflictError('Company is required to calculate attendance');
-    }
-    const policy = await settingsService.getAttendancePolicy(companyId);
+    const { closed, company, holidays, policy } = await loadCompanyContext(tx, companyId, start, to);
     const tenant = getTenant() || {};
 
     return runWithTenantAsync(
@@ -189,6 +216,7 @@ class AttendanceModel {
             shift: assignment.shift,
             punches: dayPunches,
             leave: leaveOn(date),
+            holiday: holidays.get(date) || null,
             now,
             policy,
           });
@@ -208,6 +236,95 @@ class AttendanceModel {
         return written;
       }
     );
+  }
+
+  /**
+   * Refreshes existing attendance rows of one date after a holiday change, using
+   * the same rules as recalculateInTransaction but batched across employees.
+   * Days without a row pick up the change when they are first calculated.
+   * The caller must hold the exclusive month lock and the employee row locks.
+   */
+  async recalculateExistingDay(tx, companyId, date, employees, policy, now = new Date()) {
+    if (employees.length === 0) {
+      return 0;
+    }
+    const context = await loadCompanyContext(tx, companyId, date, date, policy);
+    const day = toDateOnly(date);
+    const owned = { companyId, employeeId: { in: employees.map((employee) => employee.id) } };
+    const [assignments, punches, leaves, rows] = await Promise.all([
+      tx.employeeShiftAssignment.findMany({
+        where: { ...owned, effectiveFrom: { lte: day }, OR: [{ effectiveTo: null }, { effectiveTo: { gte: day } }] },
+        include: { shift: true },
+      }),
+      tx.punch.findMany({
+        where: { ...owned, shiftDate: day, isIgnored: false },
+        select: { employeeId: true, punchedAt: true },
+        orderBy: { punchedAt: 'asc' },
+      }),
+      tx.leaveRequest.findMany({
+        where: { ...owned, status: 'APPROVED', fromDate: { lte: day }, toDate: { gte: day } },
+        select: { id: true, employeeId: true, dayPart: true, hours: true },
+      }),
+      tx.attendanceDay.findMany({
+        where: { ...owned, date: day },
+        select: { id: true, employeeId: true, isFinalized: true },
+      }),
+    ]);
+    const assignmentsBy = groupByEmployee(assignments);
+    const punchesBy = groupByEmployee(punches);
+    const leavesBy = groupByEmployee(leaves);
+    const rowBy = new Map(rows.map((row) => [row.employeeId, row]));
+    const tenant = getTenant() || {};
+
+    const results = await runWithTenantAsync(
+      { ...tenant, companyId, companyCode: context.company.code, timezone: context.company.timezone, platformAdmin: false },
+      async () =>
+        employees.map((employee) => {
+          const row = rowBy.get(employee.id);
+          const assignment = assignmentOn(assignmentsBy.get(employee.id) || [], date);
+          if (!row || !assignment || date < formatDateOnly(employee.dateOfJoining)) {
+            return null;
+          }
+          const dayPunches = punchesBy.get(employee.id) || [];
+          if (!employee.isActive && dayPunches.length === 0 && !row.isFinalized) {
+            return { id: row.id, result: null };
+          }
+          const result = calculateAttendanceDay({
+            date,
+            shift: assignment.shift,
+            punches: dayPunches,
+            leave: (leavesBy.get(employee.id) || [])[0] || null,
+            holiday: context.holidays.get(date) || null,
+            now,
+            policy: context.policy,
+          });
+          return { id: row.id, result };
+        })
+    );
+
+    // Employees on the same shift without punches share one result, so write them together.
+    const dropped = [];
+    const batches = new Map();
+    for (const entry of results.filter(Boolean)) {
+      if (!entry.result) {
+        dropped.push(entry.id);
+        continue;
+      }
+      const key = JSON.stringify(entry.result);
+      if (!batches.has(key)) {
+        batches.set(key, { data: entry.result, ids: [] });
+      }
+      batches.get(key).ids.push(entry.id);
+    }
+    if (dropped.length > 0) {
+      await tx.attendanceDay.deleteMany({ where: { companyId, id: { in: dropped } } });
+    }
+    let written = 0;
+    for (const batch of batches.values()) {
+      const { count } = await tx.attendanceDay.updateMany({ where: { companyId, id: { in: batch.ids } }, data: batch.data });
+      written += count;
+    }
+    return written;
   }
 
   async recalculateEmployee(employeeId, from, to, now) {
@@ -353,11 +470,11 @@ class AttendanceModel {
   }
 
   /** Reads the day and its punches from one snapshot so the timeline matches the record. */
-  async findDetailById(id) {
+  async findDetailById(id, scope) {
     try {
       return await this.db.$transaction(
         async (tx) => {
-          const record = await tx.attendanceDay.findFirst({ where: scopedWhere({ id }), include: attendanceInclude });
+          const record = await tx.attendanceDay.findFirst({ where: scopedWhere(scopeRecords({ id }, scope)), include: attendanceInclude });
           if (!record) {
             return null;
           }
@@ -421,7 +538,13 @@ class AttendanceModel {
         _count: { _all: true },
       });
 
-      return { employees, total, groups, lateDays, weeklyOffWorked };
+      const holidayWorked = await this.db.attendanceDay.groupBy({
+        by: ['employeeId'],
+        where: { ...dayWhere, isFinalized: true, status: 'HOLIDAY', punchCount: { gt: 0 } },
+        _count: { _all: true },
+      });
+
+      return { employees, total, groups, lateDays, weeklyOffWorked, holidayWorked };
     } catch (error) {
       throw mapPrismaError(error, 'Failed to summarize attendance');
     }

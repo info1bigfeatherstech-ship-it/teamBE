@@ -499,7 +499,8 @@ describe('Employees API', () => {
       const employee = await createEmployee();
 
       assert.equal((await send('get', '', role)).status, read);
-      assert.equal((await send('get', `/${employee.id}`, role)).status, read);
+      // This manager has no linked employee, so nobody is on their team.
+      assert.equal((await send('get', `/${employee.id}`, role)).status, role === 'MANAGER' ? 404 : read);
       assert.equal((await send('post', '', role).send(uniqueEmployee())).status, write ? 201 : 403);
       assert.equal(
         (await send('patch', `/${employee.id}`, role).send({ phone: '9876543210' })).status,
