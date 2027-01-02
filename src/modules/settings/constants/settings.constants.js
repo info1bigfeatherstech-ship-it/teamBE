@@ -22,6 +22,7 @@ function defaultCompanySettings() {
     attendanceBreakRule: 'HALF_SHIFT',
     attendanceRepeatPunchMinutes: 1,
     attendanceSinglePunchStatus: 'MISSING_PUNCH',
+    attendanceSelfCheckInEnabled: false,
     leaveHalfDayEnabled: true,
     leaveShortEnabled: false,
     leaveHourlyEnabled: false,

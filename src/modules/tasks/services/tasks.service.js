@@ -13,6 +13,15 @@ const {
 } = require('../utils/task-access');
 const { statusFromProgress, deriveTaskStatus } = require('../utils/task-progress');
 const logger = require('../../../config/logger');
+const { publish } = require('../../../common/events/domain-events');
+
+/** Publishes after the write committed and hands the result back to the caller. */
+async function announce(result, type, entityId, actor, data = {}, employeeId = null) {
+  if (result) {
+    await publish({ type, entityId, employeeId, actorUserId: actor.id, data });
+  }
+  return result;
+}
 
 function fieldError(field, message) {
   return new ValidationError('Validation failed', { formErrors: [], fieldErrors: { [field]: [message] } });
@@ -461,7 +470,7 @@ class TasksService {
       createdByUserId: actor.id,
     });
     logger.info('Task project created', { projectId: project.id, actorId: actor.id, managerEmployeeId });
-    return project;
+    return announce(project, 'project.created', project.id, actor, { addedEmployeeIds: [managerEmployeeId] });
   }
 
   async listProjects(query = {}, actor) {
@@ -515,9 +524,11 @@ class TasksService {
       throw new ForbiddenError('Only ADMIN or HR can change the project manager');
     }
 
-    return tasksModel.withLockedProject(
+    let previousManagerId = null;
+    const updated = await tasksModel.withLockedProject(
       id,
       async (model, locked) => {
+        previousManagerId = locked?.managerEmployeeId || null;
         if (!locked || !this.canManageProject(locked, actor, actorEmployee)) {
           throw new NotFoundError('Project not found');
         }
@@ -533,6 +544,10 @@ class TasksService {
       },
       'Failed to update project'
     );
+    const moved = changes.managerEmployeeId && changes.managerEmployeeId !== previousManagerId;
+    return announce(updated, 'project.updated', id, actor, moved
+      ? { addedEmployeeIds: [changes.managerEmployeeId], removedEmployeeIds: previousManagerId ? [previousManagerId] : [] }
+      : {});
   }
 
   async deactivateProject(id, actor) {
@@ -547,7 +562,7 @@ class TasksService {
     if (!project.isActive) {
       throw new ConflictError('Project is already inactive');
     }
-    return tasksModel.updateProject(id, { isActive: false });
+    return announce(await tasksModel.updateProject(id, { isActive: false }), 'project.deactivated', id, actor);
   }
 
   async addProjectLead(projectId, employeeId, actor) {
@@ -570,7 +585,7 @@ class TasksService {
       return model.addProjectLead({ projectId, employeeId });
     }, 'Failed to add project team lead');
     logger.info('Project team lead added', { projectId, employeeId, actorId: actor.id });
-    return updated;
+    return announce(updated, 'project.lead_added', projectId, actor, { addedEmployeeIds: [employeeId] }, employeeId);
   }
 
   async removeProjectLead(projectId, employeeId, actor) {
@@ -581,7 +596,7 @@ class TasksService {
       return model.removeProjectLead({ projectId, employeeId });
     }, 'Failed to remove project team lead');
     logger.info('Project team lead removed', { projectId, employeeId, movedMembers, actorId: actor.id });
-    return project;
+    return announce(project, 'project.lead_removed', projectId, actor, { removedEmployeeIds: [employeeId] }, employeeId);
   }
 
   assertProjectMemberCandidate(employee, project) {
@@ -625,16 +640,18 @@ class TasksService {
       return model.addProjectMembers({ projectId, employeeIds, leadEmployeeId });
     }, 'Failed to add project member');
     logger.info('Project members added', { projectId, employeeIds, leadEmployeeId, actorId: actor.id });
-    return updated;
+    return announce(updated, 'project.members_added', projectId, actor, { addedEmployeeIds: employeeIds });
   }
 
   async updateProjectMember(projectId, employeeId, payload, actor) {
     const leadEmployeeId = payload.leadEmployeeId || null;
+    let previousLeadId = null;
     const updated = await this.changeProjectTeam(projectId, actor, async (model, project) => {
       const member = (project.members || []).find((row) => row.employeeId === employeeId);
       if (!member) {
         throw new NotFoundError('Project member not found');
       }
+      previousLeadId = member.leadEmployeeId || null;
       if (leadEmployeeId === employeeId) {
         throw new ConflictError('A member cannot lead themselves on the project');
       }
@@ -648,11 +665,13 @@ class TasksService {
       return result;
     }, 'Failed to update project member');
     logger.info('Project member moved', { projectId, employeeId, leadEmployeeId, actorId: actor.id });
-    return updated;
+    return announce(updated, 'project.member_moved', projectId, actor, {
+      previousEmployeeIds: previousLeadId ? [previousLeadId] : [],
+    }, employeeId);
   }
 
   async removeProjectMember(projectId, employeeId, actor) {
-    return this.changeProjectTeam(projectId, actor, async (model, project) => {
+    const updated = await this.changeProjectTeam(projectId, actor, async (model, project) => {
       if (!this.isProjectMember(project, { id: employeeId })) {
         throw new NotFoundError('Project member not found');
       }
@@ -662,6 +681,7 @@ class TasksService {
       }
       return result;
     }, 'Failed to remove project member');
+    return announce(updated, 'project.member_removed', projectId, actor, { removedEmployeeIds: [employeeId] }, employeeId);
   }
 
   async createTask(payload, actor) {
@@ -686,7 +706,7 @@ class TasksService {
       },
     });
     logger.info('Task created', { taskId: task.id, actorId: actor.id, assigneeCount: assigned.employeeIds.length });
-    return task;
+    return announce(task, 'task.created', task.id, actor, { addedEmployeeIds: assigned.employeeIds });
   }
 
   async listTasks(query, actor, extraWhere = {}) {
@@ -853,7 +873,11 @@ class TasksService {
     if (!updated) {
       throw new NotFoundError('Task not found');
     }
-    return updated;
+    const moved = payload.projectId !== undefined && (payload.projectId || null) !== (task.projectId || null);
+    return announce(updated, 'task.updated', id, actor, {
+      dueDateChanged: (nextDue || null) !== (formatDateOnly(task.dueDate) || null),
+      ...(moved && task.projectId ? { previousProjectId: task.projectId } : {}),
+    });
   }
 
   async cancelTask(id, actor) {
@@ -865,7 +889,7 @@ class TasksService {
     if (!this.canEditTask(task, actor, actorEmployee) && !ownPersonal) {
       throw new ForbiddenError('You cannot cancel this task');
     }
-    return tasksModel.updateTask(
+    const cancelled = await tasksModel.updateTask(
       id,
       { status: 'CANCELLED', cancelledAt: new Date(), cancelledByUserId: actor.id },
       actor.id,
@@ -876,6 +900,7 @@ class TasksService {
         }
       }
     );
+    return announce(cancelled, 'task.cancelled', id, actor);
   }
 
   async updateProgress(id, payload, actor) {
@@ -898,14 +923,16 @@ class TasksService {
     const nextAssignees = task.assignees.map((row) =>
       row.employeeId === actorEmployee.id ? { ...row, ...next } : row
     );
-    return tasksModel.updateAssigneeProgress({
+    return announce(await tasksModel.updateAssigneeProgress({
       taskId: id,
       employeeId: actorEmployee.id,
       status: next.status,
       progressPercent: next.progressPercent,
       actorUserId: actor.id,
       taskStatus: deriveTaskStatus(nextAssignees),
-    });
+    }), 'task.progress_updated', id, actor, {
+      status: next.status !== mine.status ? next.status : null,
+    }, actorEmployee.id);
   }
 
   async addAssignee(id, employeeId, actor) {
@@ -930,13 +957,13 @@ class TasksService {
     // A non-project personal task that now includes someone else is a shared task.
     const becomesShared =
       !task.projectId && !isCompanyWide(actor) && task.assignScope === 'PERSONAL' && employeeId !== actorEmployee?.id;
-    return tasksModel.addAssignee({
+    return announce(await tasksModel.addAssignee({
       taskId: id,
       employeeId,
       actorUserId: actor.id,
       guard: unchangedTaskGuard(task),
       assignScope: becomesShared ? 'USERS' : undefined,
-    });
+    }), 'task.assignee_added', id, actor, { addedEmployeeIds: [employeeId] }, employeeId);
   }
 
   async removeAssignee(id, employeeId, actor) {
@@ -950,18 +977,21 @@ class TasksService {
     if (task.assignees.length === 1) {
       throw new ConflictError('A task must keep at least one assignee');
     }
-    return tasksModel.removeAssignee({
+    return announce(await tasksModel.removeAssignee({
       taskId: id,
       employeeId,
       actorUserId: actor.id,
       guard: unchangedTaskGuard(task),
-    });
+    }), 'task.assignee_removed', id, actor, {
+      removedEmployeeIds: [employeeId],
+      previousStatus: task.status,
+    }, employeeId);
   }
 
   async addChecklistItem(id, title, actor) {
     const { task, actorEmployee } = await this.loadVisibleTask(id, actor, { detail: true });
     this.assertCanCollaborate(task, actor, actorEmployee);
-    return tasksModel.addChecklistItem({ taskId: id, title, actorUserId: actor.id });
+    return announce(await tasksModel.addChecklistItem({ taskId: id, title, actorUserId: actor.id }), 'task.updated', id, actor);
   }
 
   async updateChecklistItem(id, itemId, payload, actor) {
@@ -971,7 +1001,7 @@ class TasksService {
     if (!updated) {
       throw new NotFoundError('Checklist item not found');
     }
-    return updated;
+    return announce(updated, 'task.updated', id, actor);
   }
 
   async addComment(id, body, actor) {
@@ -979,7 +1009,7 @@ class TasksService {
     if (task.status === 'CANCELLED') {
       throw new ConflictError('A cancelled task cannot be updated');
     }
-    return tasksModel.addComment({ taskId: id, body, actorUserId: actor.id });
+    return announce(await tasksModel.addComment({ taskId: id, body, actorUserId: actor.id }), 'task.commented', id, actor, { comment: body });
   }
 
   async addProof(id, payload, actor) {
@@ -990,12 +1020,12 @@ class TasksService {
     if (!tasksConstants.PROOF_ALLOWED_STATUSES.includes(status) && !tasksConstants.PROOF_ALLOWED_STATUSES.includes(task.status)) {
       throw new ConflictError('Proof links can be added only while the task is in progress, blocked, or done');
     }
-    return tasksModel.addProof({
+    return announce(await tasksModel.addProof({
       taskId: id,
       url: payload.url,
       label: payload.label,
       actorUserId: actor.id,
-    });
+    }), 'task.updated', id, actor);
   }
 
   async deleteProof(id, proofId, actor) {
@@ -1010,7 +1040,7 @@ class TasksService {
     if (proof.createdByUserId !== actor.id && !this.canEditTask(task, actor, actorEmployee)) {
       throw new ForbiddenError('You cannot delete this proof');
     }
-    return tasksModel.deleteProof({ taskId: id, proofId, actorUserId: actor.id });
+    return announce(await tasksModel.deleteProof({ taskId: id, proofId, actorUserId: actor.id }), 'task.updated', id, actor);
   }
 
   async listActivity(id, actor) {

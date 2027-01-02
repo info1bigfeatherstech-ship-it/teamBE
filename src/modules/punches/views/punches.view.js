@@ -45,6 +45,32 @@ function one(punch) {
   };
 }
 
+function today(payload) {
+  const shift = payload.shift;
+  return {
+    enabled: payload.enabled,
+    serverTime: payload.serverTime,
+    shiftDate: payload.shiftDate,
+    shift: shift
+      ? {
+          id: shift.id,
+          name: shift.name,
+          code: shift.code,
+          startTime: shift.startTime,
+          endTime: shift.endTime,
+          crossesMidnight: shift.crossesMidnight,
+        }
+      : null,
+    state: payload.state,
+    nextAction: payload.nextAction,
+    blockedReason: payload.blockedReason,
+    checkInAt: payload.checkInAt,
+    checkOutAt: payload.checkOutAt,
+    checkOutAvailableAt: payload.checkOutAvailableAt,
+    punches: many(payload.punches),
+  };
+}
+
 function many(punches = []) {
   return punches.map(one);
 }
@@ -59,5 +85,6 @@ function status(payload) {
 module.exports = {
   one,
   many,
+  today,
   status,
 };

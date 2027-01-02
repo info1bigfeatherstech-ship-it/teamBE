@@ -3,7 +3,10 @@ const employeesController = require('../controllers/employees.controller');
 const validate = require('../../../common/middleware/validate.middleware');
 const { authenticate, authorize } = require('../../../common/middleware/auth.middleware');
 const { requireCompany } = require('../../../common/middleware/company.middleware');
+const { uploadImportFile } = require('../middleware/import-upload.middleware');
 const {
+  importTemplateSchema,
+  importEmployeesSchema,
   createEmployeeSchema,
   updateEmployeeSchema,
   createLoginSchema,
@@ -21,6 +24,9 @@ router.get('/status', employeesController.getStatus);
 router.use(authenticate, requireCompany);
 
 router.get('/', canRead, validate(listEmployeesSchema), employeesController.list);
+router.get('/me', employeesController.getMe);
+router.get('/import/template', canWrite, validate(importTemplateSchema), employeesController.importTemplate);
+router.post('/import', canWrite, validate(importEmployeesSchema), uploadImportFile, employeesController.importEmployees);
 router.get('/:id', canRead, validate(employeeIdSchema), employeesController.getById);
 router.post('/', canWrite, validate(createEmployeeSchema), employeesController.create);
 router.patch('/:id', canWrite, validate(updateEmployeeSchema), employeesController.update);

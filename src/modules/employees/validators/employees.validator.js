@@ -7,6 +7,7 @@ const {
   SORTABLE_FIELDS,
   SORT_ORDERS,
 } = require('../constants/employees.constants');
+const { IMPORT_FORMATS } = require('../constants/employee-import.constants');
 const { PASSWORD_REGEX } = require('../../users/constants/users.constants');
 
 const employeeIdParamSchema = z.object({
@@ -145,7 +146,28 @@ const listEmployeesSchema = z.object({
   }),
 });
 
+const importTemplateSchema = z.object({
+  body: z.object({}).optional(),
+  params: z.object({}).optional(),
+  query: z.object({
+    format: z.enum(IMPORT_FORMATS, 'format must be xlsx or csv').default('xlsx'),
+  }),
+});
+
+const importEmployeesSchema = z.object({
+  body: z.object({}).optional(),
+  params: z.object({}).optional(),
+  query: z.object({
+    dryRun: z
+      .enum(['true', 'false'], 'dryRun must be true or false')
+      .optional()
+      .transform((value) => value === 'true'),
+  }),
+});
+
 module.exports = {
+  importTemplateSchema,
+  importEmployeesSchema,
   createEmployeeSchema,
   updateEmployeeSchema,
   createLoginSchema,

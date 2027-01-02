@@ -30,6 +30,8 @@ const TENANT_MODELS = new Set([
   'TaskComment',
   'TaskProof',
   'TaskActivity',
+  'CorrectionRequest',
+  'Notification',
 ]);
 
 const WHERE_OPERATIONS = new Set([

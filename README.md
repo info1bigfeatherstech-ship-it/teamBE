@@ -283,7 +283,7 @@ A new assignment closes the previous one on the day before. Timing cannot change
 
 `ADMIN` and `HR` can record and read punches. `MANAGER` can only read their team. Punches are immutable.
 
-Until office machines are connected, `ADMIN` or `HR` records `SIMULATOR` or `MANUAL` punches. `TERMINAL` punches stay reserved for ZKTeco, eSSL, and Realtime adapters. Phone, GPS, and selfie punches are not accepted.
+Until office machines are connected, `ADMIN` or `HR` records `SIMULATOR` or `MANUAL` punches. `TERMINAL` punches stay reserved for ZKTeco, eSSL, and Realtime adapters. Employees can punch from web or mobile when the company enables self check-in. GPS and selfie punches are not accepted.
 
 `punchedAt` must include a timezone, for example `2026-12-28T09:32:00+05:30`. A night-shift checkout after midnight stays on the previous shift date.
 
@@ -376,7 +376,7 @@ Leave type CRUD is for `ADMIN` and `HR`. `DELETE /leaves/types/:id` deactivates 
 
 `ADMIN` and `HR` can read months and close an ended month. Only `ADMIN` can reopen a closed month. The calendar month uses the company timezone.
 
-A previous month stays `OPEN` or `READY` until it is closed. `READY` means the month has ended and can be closed after blockers are cleared. Closing recalculates that month first. Close is refused when pending leave overlaps the month, a day is still `IN_PROGRESS`, a day is `MISSING_PUNCH`, or an active employee with punches or leave in the month has no overlapping shift. After close, punch, correction, leave write, and attendance calculate for that month return `409`. Reads stay allowed.
+A previous month stays `OPEN` or `READY` until it is closed. `READY` means the month has ended and can be closed after blockers are cleared. Closing recalculates that month first. Close is refused when pending leave or a pending correction request overlaps the month, a day is still `IN_PROGRESS`, a day is `MISSING_PUNCH`, or an active employee with punches or leave in the month has no overlapping shift. After close, punch, correction, leave write, and attendance calculate for that month return `409`. Reads stay allowed.
 
 | Method | Endpoint | Query or body | Who |
 |---|---|---|---|
@@ -520,6 +520,27 @@ Short-day percent must stay below half-day percent, and half-day percent must st
   "progressPercent": 40
 }
 ```
+
+## Self-service, notifications, and realtime APIs
+
+Full details are in `docs/designations-and-employees-api.md`.
+
+| Method | Path | Access | Purpose |
+|---|---|---|---|
+| POST | `/auth/forgot-password` | Public | Email a single-use reset link |
+| POST | `/auth/reset-password` | Public | Set a new password and end all sessions |
+| GET | `/employees/me` | Linked employee | Own profile |
+| GET | `/employees/import/template` | ADMIN, HR | `xlsx` or `csv` template |
+| POST | `/employees/import` | ADMIN, HR | All-or-nothing import of up to 500 employees; `?dryRun=true` previews |
+| GET/POST | `/punches/me`, `/punches/me/today` | Linked employee | Self check-in when `attendanceSelfCheckInEnabled` is on |
+| GET/POST | `/corrections/requests/me` | Linked employee | Create, list, cancel own correction requests |
+| GET/POST | `/corrections/requests` | ADMIN, HR, MANAGER | Review, approve, reject |
+| GET | `/dashboard` | Company login | Personal and team summary |
+| GET/POST | `/notifications` | Company login | List, unread count, mark read |
+
+Socket.IO clients connect with `auth: { token }` and receive `notification:new`, `notification:read`, `data:changed`, and `session:ended`. With Redis, events are shared across instances. Events run in-process after commit.
+
+Password reset needs `APP_URL`, `SMTP_HOST`, and `MAIL_FROM` in production. Without them no links are issued. In development without SMTP the link is written to the log. See `.env.example`.
 
 ## Validation errors
 

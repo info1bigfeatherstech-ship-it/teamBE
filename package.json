@@ -15,7 +15,7 @@
     "prisma:migrate": "prisma migrate dev",
     "prisma:seed": "prisma db seed",
     "prisma:studio": "prisma studio",
-    "test": "node --test --test-concurrency=1 tests/integration/auth.test.js tests/integration/sessions.test.js tests/integration/companies.test.js tests/integration/isolation.test.js tests/integration/settings.test.js tests/integration/users.test.js tests/integration/roles.test.js tests/integration/departments.test.js tests/integration/designations.test.js tests/integration/employees.test.js tests/integration/shifts.test.js tests/integration/punches.test.js tests/integration/attendance.test.js tests/integration/corrections.test.js tests/integration/leaves.test.js tests/integration/months.test.js tests/integration/holidays.test.js tests/integration/team-scope.test.js tests/integration/tasks.test.js tests/integration/task-flexibility.test.js"
+    "test": "node --test --test-concurrency=1 tests/integration/auth.test.js tests/integration/sessions.test.js tests/integration/companies.test.js tests/integration/isolation.test.js tests/integration/settings.test.js tests/integration/users.test.js tests/integration/roles.test.js tests/integration/departments.test.js tests/integration/designations.test.js tests/integration/employees.test.js tests/integration/shifts.test.js tests/integration/punches.test.js tests/integration/attendance.test.js tests/integration/corrections.test.js tests/integration/leaves.test.js tests/integration/months.test.js tests/integration/holidays.test.js tests/integration/team-scope.test.js tests/integration/tasks.test.js tests/integration/task-flexibility.test.js tests/integration/self-service-attendance.test.js tests/integration/employee-import.test.js tests/integration/dashboard.test.js tests/integration/password-reset.test.js tests/integration/notifications.test.js"
   },
   "keywords": [
     "team-centro",
@@ -27,11 +27,13 @@
   "dependencies": {
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
+    "@socket.io/redis-adapter": "^8.3.0",
     "bcrypt": "^6.0.0",
     "compression": "^1.8.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.6",
     "dotenv": "^18.0.10",
+    "exceljs": "^4.4.0",
     "express": "^5.3.0",
     "express-rate-limit": "^8.7.6",
     "helmet": "^9.0.0",
@@ -40,6 +42,7 @@
     "jsonwebtoken": "^9.0.3",
     "morgan": "^1.12.1",
     "multer": "^2.5.0",
+    "nodemailer": "^11.4.1",
     "pg": "^8.23.1",
     "rate-limit-redis": "^6.0.2",
     "socket.io": "^4.8.4",
@@ -50,6 +53,7 @@
   "devDependencies": {
     "nodemon": "^3.1.14",
     "prisma": "^7.10.1",
+    "socket.io-client": "^4.8.4",
     "supertest": "^7.3.2"
   }
 }

@@ -21,7 +21,7 @@ const { getRequiredPrisma } = require('../../../config/database');
 const { lockEmail } = require('../../../common/utils/email-lock');
 const { mapPrismaError } = require('../../../common/errors/prisma-error');
 
-const MAX_MANAGER_CHAIN = 50;
+const { MAX_MANAGER_CHAIN } = employeesConstants;
 
 function toDateOnly(value) {
   return new Date(`${value}T00:00:00.000Z`);
@@ -273,6 +273,14 @@ class EmployeesService {
     const employee = await employeesModel.findById(id, await resolveTeamScope(actor));
     if (!employee) {
       throw new NotFoundError('Employee not found');
+    }
+    return employee;
+  }
+
+  async getOwnEmployee(actor) {
+    const employee = await employeesModel.findActiveByUserId(actor.id);
+    if (!employee) {
+      throw new NotFoundError('No employee record is linked to this login');
     }
     return employee;
   }

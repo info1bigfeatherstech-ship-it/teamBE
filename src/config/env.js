@@ -22,6 +22,46 @@ function toDurationMs(value, fallback) {
   return Number(amount) * DURATION_UNITS_MS[unit];
 }
 
+function toPositiveInt(value, fallback) {
+  const parsed = Number(value);
+  return Number.isInteger(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+function toPositiveDurationMs(value, fallback) {
+  return toDurationMs(value, fallback) || toDurationMs(fallback, fallback);
+}
+
+/** Returns an http(s) base URL without a trailing slash, or '' when unusable. */
+function toAppUrl(value) {
+  try {
+    const url = new URL(String(value || '').trim());
+    if (!['http:', 'https:'].includes(url.protocol) || url.search || url.hash || url.username || url.password) {
+      return '';
+    }
+    return `${url.origin}${url.pathname}`.replace(/\/+$/, '');
+  } catch {
+    return '';
+  }
+}
+
+function readMailEnv(isProduction) {
+  const host = (process.env.SMTP_HOST || '').trim();
+  const port = toPositiveInt(process.env.SMTP_PORT, 587);
+  const user = process.env.SMTP_USER || '';
+  const from = (process.env.MAIL_FROM || '').trim();
+
+  return {
+    host,
+    port,
+    secure: toBoolean(process.env.SMTP_SECURE, port === 465),
+    user,
+    pass: process.env.SMTP_PASS || '',
+    from: from || (isProduction ? '' : user || 'no-reply@localhost'),
+    // Production must name its public address; a guessed one would leak or break reset links.
+    appUrl: toAppUrl(process.env.APP_URL || (isProduction ? '' : 'http://localhost:5173')),
+  };
+}
+
 function readEnv() {
   const nodeEnv = process.env.NODE_ENV || 'development';
   const isProduction = nodeEnv === 'production';
@@ -58,6 +98,12 @@ function readEnv() {
       sessionMaxLifetimeMs: toDurationMs(process.env.SESSION_MAX_LIFETIME, '30d'),
       temporaryPasswordLifetimeMs: toDurationMs(process.env.TEMPORARY_PASSWORD_EXPIRES_IN, '7d'),
     },
+    passwordReset: {
+      expiresInMs: toPositiveDurationMs(process.env.PASSWORD_RESET_EXPIRES_IN, '30m'),
+      cooldownMs: toDurationMs(process.env.PASSWORD_RESET_COOLDOWN, '60s'),
+      maxPerHour: toPositiveInt(process.env.PASSWORD_RESET_MAX_PER_HOUR, 5),
+    },
+    mail: readMailEnv(isProduction),
     redis: {
       enabled: toBoolean(process.env.REDIS_ENABLED, true),
       required: toBoolean(process.env.REDIS_REQUIRED, isProduction),
@@ -68,6 +114,8 @@ function readEnv() {
       windowMs: toNumber(process.env.RATE_LIMIT_WINDOW_MS, 15 * 60 * 1000),
       max: toNumber(process.env.RATE_LIMIT_MAX, 300),
       authMax: toNumber(process.env.RATE_LIMIT_AUTH_MAX, 20),
+      forgotPasswordMax: toPositiveInt(process.env.RATE_LIMIT_FORGOT_PASSWORD_MAX, 10),
+      resetPasswordMax: toPositiveInt(process.env.RATE_LIMIT_RESET_PASSWORD_MAX, 20),
     },
     upload: {
       dir: process.env.UPLOAD_DIR || 'uploads',

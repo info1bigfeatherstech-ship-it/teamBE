@@ -54,7 +54,8 @@ class CorrectionsModel {
   async lockEmployee(tx, employeeId) {
     const companyId = requireCompanyId();
     const [row] = await tx.$queryRaw`
-      SELECT id, company_id AS "companyId", employee_code AS "employeeCode", is_active AS "isActive", date_of_joining AS "dateOfJoining"
+      SELECT id, company_id AS "companyId", employee_code AS "employeeCode", is_active AS "isActive", date_of_joining AS "dateOfJoining",
+             reporting_manager_id AS "reportingManagerId", user_id AS "userId"
       FROM employees WHERE id = ${employeeId}::uuid AND company_id = ${companyId}::uuid FOR UPDATE
     `;
     return row || null;
@@ -84,9 +85,103 @@ class CorrectionsModel {
   }
 
   /**
-   * Adds a MANUAL punch, recalculates that shift date, and stores the audit row
-   * under the employee row lock.
+   * Checks whether a MANUAL punch may be added for a locked employee.
+   * With `expectedShiftDate` (correction requests), the punch must belong to that
+   * date and cannot repeat any counted punch at the same instant.
    */
+  async checkNewPunch(tx, employee, punchedAt, expectedShiftDate = null) {
+    const companyId = requireCompanyId();
+    const officeDate = officeDateOf(punchedAt);
+    const joining = formatDateOnly(employee.dateOfJoining);
+    if (officeDate < joining) {
+      return { status: 'before_joining' };
+    }
+    // Only that day and the next can belong to a shift date.
+    if (expectedShiftDate && (officeDate < expectedShiftDate || officeDate > addDays(expectedShiftDate, 1))) {
+      return { status: 'outside_shift' };
+    }
+
+    const previousDate = addDays(officeDate, -1);
+    const todayAssignment = await this.findAssignmentOnDate(tx, employee.id, officeDate);
+    const yesterdayAssignment = await this.findAssignmentOnDate(tx, employee.id, previousDate);
+    const resolved = resolveShiftDate({
+      officeDate,
+      officeTime: officeTimeOf(punchedAt),
+      todayAssignment,
+      yesterdayAssignment,
+    });
+    if (!resolved) {
+      return { status: expectedShiftDate ? 'outside_shift' : 'no_shift' };
+    }
+    if (expectedShiftDate && resolved.shiftDate !== expectedShiftDate) {
+      return { status: 'outside_shift' };
+    }
+    if (resolved.shiftDate < joining) {
+      return { status: 'before_joining' };
+    }
+    await assertDateOpen(tx, companyId, resolved.shiftDate);
+
+    const samePunch = await tx.punch.findFirst({
+      where: {
+        employeeId: employee.id,
+        punchedAt,
+        ...(expectedShiftDate ? { OR: [{ source: 'MANUAL' }, { isIgnored: false }] } : { source: 'MANUAL' }),
+      },
+    });
+    if (samePunch) {
+      return { status: 'duplicate_punch' };
+    }
+    return { status: 'ok', officeDate, resolved };
+  }
+
+  /**
+   * Adds a MANUAL punch, recalculates that shift date, and stores the audit row.
+   * The caller must hold the month lock and the employee row lock.
+   */
+  async addPunchInTransaction(tx, employee, { punchedAt, reason, actorId, expectedShiftDate = null }) {
+    const companyId = requireCompanyId();
+    const checked = await this.checkNewPunch(tx, employee, punchedAt, expectedShiftDate);
+    if (checked.status !== 'ok') {
+      return checked;
+    }
+    const { officeDate, resolved } = checked;
+
+    const before = snapshot(await this.readDay(tx, employee.id, resolved.shiftDate));
+    const punch = await tx.punch.create({
+      data: {
+        companyId,
+        employeeId: employee.id,
+        employeeCode: employee.employeeCode,
+        punchedAt,
+        officeDate: toDateOnly(officeDate),
+        shiftDate: toDateOnly(resolved.shiftDate),
+        shiftId: resolved.assignment.shiftId,
+        method: 'MANUAL',
+        source: 'MANUAL',
+        recordedByUserId: actorId,
+      },
+    });
+
+    await attendanceModel.recalculateInTransaction(tx, employee, resolved.shiftDate, resolved.shiftDate);
+    const after = snapshot(await this.readDay(tx, employee.id, resolved.shiftDate));
+    const correction = await this.writeCorrection(tx, {
+      type: 'ADD',
+      employeeId: employee.id,
+      punchId: punch.id,
+      shiftDate: toDateOnly(resolved.shiftDate),
+      reason,
+      previousStatus: before.status,
+      newStatus: after.status,
+      previousPunchCount: before.punchCount,
+      newPunchCount: after.punchCount,
+      previousWorkedMinutes: before.workedMinutes,
+      newWorkedMinutes: after.workedMinutes,
+      createdByUserId: actorId,
+    });
+    return { status: 'ok', correction };
+  }
+
+  /** Adds a corrected punch under the employee row lock. */
   async addPunch({ employeeId, punchedAt, reason, actorId }) {
     try {
       return await this.db.$transaction(
@@ -100,69 +195,7 @@ class CorrectionsModel {
           if (!employee) {
             return { status: 'employee_missing' };
           }
-
-          const joining = formatDateOnly(employee.dateOfJoining);
-          if (officeDate < joining) {
-            return { status: 'before_joining' };
-          }
-
-          const previousDate = addDays(officeDate, -1);
-          const todayAssignment = await this.findAssignmentOnDate(tx, employee.id, officeDate);
-          const yesterdayAssignment = await this.findAssignmentOnDate(tx, employee.id, previousDate);
-          const resolved = resolveShiftDate({
-            officeDate,
-            officeTime: officeTimeOf(punchedAt),
-            todayAssignment,
-            yesterdayAssignment,
-          });
-          if (!resolved) {
-            return { status: 'no_shift' };
-          }
-          if (resolved.shiftDate < joining) {
-            return { status: 'before_joining' };
-          }
-          await assertDateOpen(tx, companyId, resolved.shiftDate);
-
-          const samePunch = await tx.punch.findFirst({
-            where: { employeeId: employee.id, punchedAt, source: 'MANUAL' },
-          });
-          if (samePunch) {
-            return { status: 'duplicate_punch' };
-          }
-
-          const before = snapshot(await this.readDay(tx, employee.id, resolved.shiftDate));
-          const punch = await tx.punch.create({
-            data: {
-              companyId,
-              employeeId: employee.id,
-              employeeCode: employee.employeeCode,
-              punchedAt,
-              officeDate: toDateOnly(officeDate),
-              shiftDate: toDateOnly(resolved.shiftDate),
-              shiftId: resolved.assignment.shiftId,
-              method: 'MANUAL',
-              source: 'MANUAL',
-              recordedByUserId: actorId,
-            },
-          });
-
-          await attendanceModel.recalculateInTransaction(tx, employee, resolved.shiftDate, resolved.shiftDate);
-          const after = snapshot(await this.readDay(tx, employee.id, resolved.shiftDate));
-          const correction = await this.writeCorrection(tx, {
-            type: 'ADD',
-            employeeId: employee.id,
-            punchId: punch.id,
-            shiftDate: toDateOnly(resolved.shiftDate),
-            reason,
-            previousStatus: before.status,
-            newStatus: after.status,
-            previousPunchCount: before.punchCount,
-            newPunchCount: after.punchCount,
-            previousWorkedMinutes: before.workedMinutes,
-            newWorkedMinutes: after.workedMinutes,
-            createdByUserId: actorId,
-          });
-          return { status: 'ok', correction };
+          return this.addPunchInTransaction(tx, employee, { punchedAt, reason, actorId });
         },
         { timeout: 15000 }
       );

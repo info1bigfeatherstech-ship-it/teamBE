@@ -8,6 +8,7 @@ const { getPagination, getPaginationMeta } = require('../../../common/utils/pagi
 const logger = require('../../../config/logger');
 const { findClosedMonths } = require('../../months/utils/month-lock');
 const { getCompanyId } = require('../../../common/tenant/context');
+const { publish } = require('../../../common/events/domain-events');
 const settingsService = require('../../settings/services/settings.service');
 
 const {
@@ -106,12 +107,20 @@ function buildSummaries({ employees, groups, lateDays, weeklyOffWorked, holidayW
   }));
 }
 
+/** One company-wide event for a bulk recalculation that altered stored attendance. */
+async function publishBulkChange(companyId, actorUserId, data) {
+  if (!companyId) {
+    return;
+  }
+  await publish({ type: 'attendance.changed', companyId, entityId: null, employeeId: null, actorUserId: actorUserId || null, data });
+}
+
 class AttendanceService {
   async getStatus() {
     return attendanceModel.getStatus(attendanceConstants.MODULE_NAME);
   }
 
-  async calculate({ from, to = from, employeeId, departmentId, skipClosedMonths = false }, now) {
+  async calculate({ from, to = from, employeeId, departmentId, skipClosedMonths = false }, now, actor = null) {
     if (from > to) {
       throw fieldError('from', 'from cannot be after to');
     }
@@ -150,11 +159,12 @@ class AttendanceService {
     }
 
     let recordsCalculated = 0;
+    const changes = { changed: 0, companyId: getCompanyId() };
     const failedEmployeeIds = [];
 
     for (const id of employeeIds) {
       try {
-        recordsCalculated += await attendanceModel.recalculateEmployee(id, from, to, now);
+        recordsCalculated += await attendanceModel.recalculateEmployee(id, from, to, now, changes);
       } catch (error) {
         if (employeeId) {
           throw error;
@@ -167,6 +177,15 @@ class AttendanceService {
           reason: error.message,
         });
       }
+    }
+
+    if (changes.changed > 0) {
+      await publishBulkChange(changes.companyId, actor?.id, {
+        from,
+        to,
+        reason: 'RECALCULATION',
+        recordsChanged: changes.changed,
+      });
     }
 
     return {
@@ -185,44 +204,57 @@ class AttendanceService {
     let failed = 0;
     let seen = 0;
     let afterId;
+    const changedByCompany = new Map();
 
-    while (seen < limit) {
-      const take = Math.min(FINALIZE_BATCH_SIZE, limit - seen);
-      const due = await attendanceModel.findDueForFinalization({ now: clock, take, where, afterId });
-      if (due.length === 0) {
-        break;
-      }
-      seen += due.length;
-      afterId = due[due.length - 1].id;
-
-      const byEmployee = new Map();
-      for (const row of due) {
-        if (!byEmployee.has(row.employeeId)) {
-          byEmployee.set(row.employeeId, []);
+    try {
+      while (seen < limit) {
+        const take = Math.min(FINALIZE_BATCH_SIZE, limit - seen);
+        const due = await attendanceModel.findDueForFinalization({ now: clock, take, where, afterId });
+        if (due.length === 0) {
+          break;
         }
-        byEmployee.get(row.employeeId).push(row.date);
-      }
+        seen += due.length;
+        afterId = due[due.length - 1].id;
 
-      for (const [employeeId, dates] of byEmployee) {
-        try {
-          const result = await attendanceModel.finalizeEmployeeDays(employeeId, dates, now);
-          finalized += result.finalized;
-          if (result.pending > 0) {
-            failed += result.pending;
-            logger.warn('Attendance days could not be finalized', { employeeId, pending: result.pending });
+        const byEmployee = new Map();
+        const companyOf = new Map();
+        for (const row of due) {
+          if (!byEmployee.has(row.employeeId)) {
+            byEmployee.set(row.employeeId, []);
           }
-        } catch (error) {
-          failed += dates.length;
-          logger.error('Attendance finalization failed', {
-            employeeId,
-            days: dates.length,
-            reason: error.message,
-          });
+          byEmployee.get(row.employeeId).push(row.date);
+          companyOf.set(row.employeeId, row.companyId || getCompanyId());
+        }
+
+        for (const [employeeId, dates] of byEmployee) {
+          try {
+            const result = await attendanceModel.finalizeEmployeeDays(employeeId, dates, now);
+            finalized += result.finalized;
+            const companyId = companyOf.get(employeeId);
+            if (result.finalized > 0 && companyId) {
+              changedByCompany.set(companyId, (changedByCompany.get(companyId) || 0) + result.finalized);
+            }
+            if (result.pending > 0) {
+              failed += result.pending;
+              logger.warn('Attendance days could not be finalized', { employeeId, pending: result.pending });
+            }
+          } catch (error) {
+            failed += dates.length;
+            logger.error('Attendance finalization failed', {
+              employeeId,
+              days: dates.length,
+              reason: error.message,
+            });
+          }
+        }
+
+        if (due.length < take) {
+          break;
         }
       }
-
-      if (due.length < take) {
-        break;
+    } finally {
+      for (const [companyId, recordsChanged] of changedByCompany) {
+        await publishBulkChange(companyId, null, { reason: 'FINALIZATION', recordsChanged });
       }
     }
     return { finalized, failed };

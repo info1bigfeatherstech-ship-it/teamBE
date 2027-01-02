@@ -11,6 +11,14 @@ class DashboardController {
       data: dashboardView.status(status),
     });
   });
+
+  getDashboard = asyncHandler(async (req, res) => {
+    const result = await dashboardService.getDashboard(req.user);
+    return success(res, {
+      message: 'Dashboard fetched successfully',
+      data: dashboardView.dashboard(result),
+    });
+  });
 }
 
 module.exports = new DashboardController();

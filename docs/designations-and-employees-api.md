@@ -82,6 +82,10 @@ An employee can exist without a login. Create an employee's login with the emplo
 | Assign a task to other people or a team | Yes | Yes | Yes | Yes | No |
 | Assign a whole department | Yes | Yes | No | No | No |
 | Read every company task | Yes | Yes | No | No | No |
+| Read own profile, dashboard, and notifications | Yes | Yes | Yes | Yes | Yes |
+| Check in or out and request an attendance correction when linked to an employee | Yes | Yes | Yes | Yes | Yes |
+| Approve or reject attendance correction requests | Yes | Yes | Direct reports | No | No |
+| Import employees | Yes | Yes | No | No | No |
 
 Company APIs above are for a company login. `PLATFORM_ADMIN` creates and manages companies, and receives `403` on company business APIs such as `/employees`.
 
@@ -91,7 +95,7 @@ The backend scopes every company request, rejects cross-company foreign keys, an
 
 ### Manager team access
 
-"Own team" means the manager's own employee record plus the employees whose `reportingManagerId` is that manager. Indirect reports are not included. It covers `/employees`, `/attendance`, `/attendance/summary`, `/punches`, `/corrections`, `/leaves`, `/leaves/balances`, and `/shifts/assignments`.
+"Own team" means the manager's own employee record plus the employees whose `reportingManagerId` is that manager. Indirect reports are not included. It covers `/employees`, `/attendance`, `/attendance/summary`, `/punches`, `/corrections`, `/corrections/requests`, `/leaves`, `/leaves/balances`, and `/shifts/assignments`.
 
 - Lists contain only team records. Filtering by an employee outside the team returns an empty list.
 - Opening a record outside the team returns `404`. Approving or rejecting leave outside the team also returns `404`.
@@ -877,7 +881,7 @@ Newest assignment comes first. `effectiveTo: null` means the assignment is open.
 
 ## Punches
 
-Punches come from office biometric machines. There is no phone, GPS, or selfie punch. Until machines are connected, ADMIN or HR can record `SIMULATOR` or `MANUAL` punches. Punches cannot be edited or deleted.
+Punches come from office biometric machines, or from web and mobile when the company enables self check-in (see "Self check-in"). There is no GPS or selfie punch. Until machines are connected, ADMIN or HR can record `SIMULATOR` or `MANUAL` punches. Punches cannot be edited or deleted.
 
 ### Record
 
@@ -915,8 +919,8 @@ Success: `201`. Recording a punch also updates that day's attendance.
 | `pageSize` | 1-100 | 20 |
 | `employeeId` | UUID | All |
 | `employeeCode` | Employee code | All |
-| `source` | `TERMINAL`, `MANUAL`, `SIMULATOR` | All |
-| `method` | `FINGERPRINT`, `FACE`, `MANUAL` | All |
+| `source` | `TERMINAL`, `MANUAL`, `SIMULATOR`, `WEB`, `MOBILE` | All |
+| `method` | `FINGERPRINT`, `FACE`, `MANUAL`, `SELF` | All |
 | `isIgnored` | `true` or `false` | Both |
 | `from` | `YYYY-MM-DD`, office date | - |
 | `to` | `YYYY-MM-DD`, office date | - |
@@ -1745,7 +1749,7 @@ While the month is not closed, `blockers` lists samples and full counts:
 }
 ```
 
-Each blocker list returns at most 20 sample rows. Use `count` for the real total. A missing-shift blocker is an active employee who joined by month end, has punches or leave in the month, and has no shift assignment overlapping that month.
+`blockers.pendingCorrectionRequests` lists pending attendance correction requests as `{ id, shiftDate, employee }`. Each blocker list returns at most 20 sample rows. Use `count` for the real total. A missing-shift blocker is an active employee who joined by month end, has punches or leave in the month, and has no shift assignment overlapping that month.
 
 `POST /months/:month/close`
 
@@ -1849,6 +1853,8 @@ Create, update, and delete return the holiday with an `impact` object. Reads omi
 - A duplicate date returns `409` with `details.holidayId`. Leave conflicts return `details.leaveRequests` with up to 20 affected requests.
 
 ## Settings
+
+`attendanceSelfCheckInEnabled` (default `false`) lets employees check in and out themselves.
 
 Each company has its own settings. `TEAMCENTRO` and a newly created company start with the same defaults. Changing settings does not rewrite a `CLOSED` month. The next attendance calculation on an open month uses the new attendance, leave, and timezone rules.
 
@@ -2243,6 +2249,683 @@ Only an assignee can call this. `DONE` stores 100. `TODO` stores 0. Send `progre
 
 List calls return the same task shape without checklist, comments, or proofs, plus `meta`.
 
+## Forgot password
+
+Both calls are public. The frontend needs a `/reset-password` page that reads `token` from the query string. Remove the token from the address bar after reading it and set `Referrer-Policy: no-referrer`.
+
+`POST /auth/forgot-password`
+
+```json
+{ "companyCode": "ACME", "email": "jane@acme.com" }
+```
+
+`companyCode` follows the login rules. Every valid request returns `200` with `data: null` and the message `If an account matches these details, a password reset link has been sent.` The response never reveals whether the account exists.
+
+- The email link is `<APP_URL>/reset-password?token=<token>`. It works once and expires after 30 minutes.
+- A new link replaces older ones. Each account gets at most one link per minute and five per hour. Extra requests are dropped silently.
+- More than 10 requests per IP in 15 minutes returns `429`.
+
+`POST /auth/reset-password`
+
+```json
+{ "token": "<token from the link>", "newPassword": "NewPass@123" }
+```
+
+`newPassword` needs 8-72 characters with an uppercase letter, a lowercase letter, and a digit. Success is `200` with `data: null`. Every session of that user ends, any lockout or temporary-password state is cleared, and the user signs in again.
+
+| Status | Meaning |
+|---|---|
+| `400` with code `INVALID_RESET_TOKEN` | The link is unknown, expired, used, or replaced, or the account's password, email, or active state changed. Ask for a new link |
+| `422` | Missing field or weak password. The link stays valid |
+| `429` | More than 20 requests per IP in 15 minutes |
+
+## My profile and employee import
+
+### My profile
+
+`GET /employees/me` returns the caller's own employee record in the same shape as `GET /employees/:id`. Any company login can call it. It is read-only. A login without an active linked employee receives `404`.
+
+### Employee import
+
+ADMIN and HR only. Import creates employee records. It does not update existing employees, assign shifts, or create logins.
+
+`GET /employees/import/template?format=xlsx` downloads a template. `format` is `xlsx` (default) or `csv`. Replace the example row before uploading.
+
+`POST /employees/import?dryRun=true` checks the file without saving. `POST /employees/import` saves it. Send `multipart/form-data` with one file in the `file` field.
+
+Columns: `employeeCode`, `firstName`, `lastName`, `email`, `phone`, `departmentCode`, `designationCode`, `reportingManagerCode`, `dateOfJoining`, `employmentType`.
+
+- `phone` and `reportingManagerCode` are optional. Values follow the `POST /employees` rules.
+- `.xlsx` or UTF-8 `.csv`, up to 2 MB and 500 rows. Only the first visible worksheet is read. Blank rows are skipped.
+- Headers ignore case and spaces. Common names such as `Emp Code`, `DOJ`, and `Mobile` work. Unknown or repeated columns are rejected.
+- `dateOfJoining` is `YYYY-MM-DD` or an Excel date. `employmentType` accepts `FULL_TIME`, `PART_TIME`, `CONTRACT`, `INTERN`.
+- Departments and designations must be active. The manager can be an existing employee or another row in the same file.
+
+The import saves every row or none.
+
+```json
+{
+  "dryRun": true,
+  "valid": false,
+  "totalRows": 2,
+  "validRows": 1,
+  "invalidRows": 1,
+  "errorCount": 1,
+  "importedCount": 0,
+  "errors": [{ "row": 3, "field": "departmentCode", "message": "Cannot assign an inactive department" }],
+  "employees": []
+}
+```
+
+- Dry run: `200` with this object in `data`.
+- Saved: `201`. `employees` lists `{ row, id, employeeCode, fullName, email }`.
+- Row errors on save: `422` with the same counts and `errors` in `details`. `field` is `null` for a whole-row problem.
+- `400` missing or corrupt file, `409` data changed while saving, `413` file too large, `415` unsupported file type, `422` bad headers, no rows, or too many rows. File errors use code `FILE_UPLOAD_ERROR`.
+
+## Self check-in
+
+ADMIN or HR turns it on with `PATCH /settings` and `{ "attendanceSelfCheckInEnabled": true }`. It is off by default. There is no location check.
+
+| Method | URL | Purpose |
+|---|---|---|
+| GET | `/punches/me/today` | Current state and the next allowed action |
+| POST | `/punches/me` | Check in or out |
+| GET | `/punches/me` | Own punch history. Same filters as `GET /punches` except employee filters |
+
+```json
+{ "action": "CHECK_IN", "source": "WEB" }
+```
+
+`action` is `CHECK_IN` or `CHECK_OUT`. `source` is `WEB` or `MOBILE`. The server sets the time, so do not send `punchedAt`. Success is `201` with a punch whose `method` is `SELF`.
+
+`GET /punches/me/today` returns:
+
+```json
+{
+  "enabled": true,
+  "serverTime": "2026-12-28T06:00:00.000Z",
+  "shiftDate": "2026-12-28",
+  "shift": { "id": "uuid", "name": "General", "code": "GEN", "startTime": "09:30", "endTime": "18:30", "crossesMidnight": false },
+  "state": "CHECKED_IN",
+  "nextAction": "CHECK_OUT",
+  "blockedReason": null,
+  "checkInAt": "2026-12-28T04:00:00.000Z",
+  "checkOutAt": null,
+  "checkOutAvailableAt": "2026-12-28T04:01:00.000Z",
+  "punches": []
+}
+```
+
+- `state`: `NOT_CHECKED_IN`, `CHECKED_IN`, `CHECKED_OUT`. `nextAction`: `CHECK_IN`, `CHECK_OUT`, or `null`.
+- `blockedReason`: `null`, `DISABLED`, `EMPLOYEE_INACTIVE`, `NO_SHIFT`, `BEFORE_JOINING`, `MONTH_CLOSED`.
+- Check-in is allowed once per shift day. Check-out needs an earlier punch and must wait at least the repeat-punch gap (minimum 1 minute).
+- A later `CHECK_OUT` moves the check-out forward. Offer it whenever `checkOutAvailableAt` is set.
+- A night-shift check-out after midnight counts for the day the shift started.
+
+Errors: `403` disabled, `404` no linked employee, `409` already checked in, not checked in, too soon (`details.availableAt`), window closed, no shift, or closed month, `422` invalid or extra field.
+
+## Attendance correction requests
+
+An employee asks for a missing check-in, check-out, or both. Approval adds the punches and recalculates attendance in one step.
+
+| Method | URL | Who |
+|---|---|---|
+| POST, GET | `/corrections/requests/me` | Linked employee |
+| GET | `/corrections/requests/me/:id` | Linked employee |
+| POST | `/corrections/requests/me/:id/cancel` | Owner, while `PENDING` |
+| GET | `/corrections/requests`, `/corrections/requests/:id` | ADMIN, HR, MANAGER (own team) |
+| POST | `/corrections/requests/:id/approve` | ADMIN, HR, or the direct manager. Optional `note` |
+| POST | `/corrections/requests/:id/reject` | Same. `note` required |
+
+```json
+{
+  "shiftDate": "2026-12-28",
+  "checkInAt": "2026-12-28T09:30:00+05:30",
+  "checkOutAt": "2026-12-28T18:30:00+05:30",
+  "reason": "The biometric terminal was offline"
+}
+```
+
+- Send at least one time, with a timezone offset. Times must be in the past and belong to `shiftDate`.
+- `reason` and `note` are 5-500 characters.
+- One pending request per date and at most 10 pending per employee.
+- Nobody decides their own request. Only `PENDING` requests can change.
+- Pending requests block month close under `blockers.pendingCorrectionRequests`.
+- List filters: `page`, `pageSize`, `status`, `from`, `to`, `sortBy` (`createdAt`, `shiftDate`), `sortOrder`. The approver list also takes `employeeId` and `departmentId`.
+
+Response fields: `id`, `employeeId`, `shiftDate`, `checkInAt`, `checkOutAt`, `reason`, `status` (`PENDING`, `APPROVED`, `REJECTED`, `CANCELLED`), `decisionNote`, `decidedAt`, `cancelledAt`, `correctionIds`, `employee`, `createdBy`, `decidedBy`, `createdAt`, `updatedAt`.
+
+Errors: `403` not allowed or own request, `404` missing or outside the team, `409` rule conflict or already decided (`details.field` may name the time), `422` invalid input.
+
+## Dashboard
+
+`GET /dashboard` works for every company login and uses the company timezone.
+
+- `date`, `timezone`, `role`, `unreadNotifications`, `upcomingHolidays` (next 5).
+- `me`, or `null` without a linked employee: `employee`, `todayAttendance`, `monthAttendance`, `leaveBalances`, `tasks` (`open`, `overdue`, `dueToday`, `byStatus`, `next`), `pendingLeaveRequests`, `pendingCorrectionRequests`, `unreadNotifications`.
+- `team` for ADMIN and HR (`scope: "COMPANY"`) and MANAGER (`scope: "TEAM"`, direct reports), otherwise `null`: `headcount`, `todayAttendance` (`marked`, `notMarked`, `byStatus`), `pendingApprovals` (`total`, `leave`, `corrections`), `onLeaveToday`, `tasks`.
+
+Lists are `{ total, items }` and show a few rows. `notMarked` counts active employees with no attendance record today.
+
+## Notifications and live updates
+
+### Notifications
+
+Each login sees only its own notifications. They are kept for 90 days.
+
+| Method | URL | Result |
+|---|---|---|
+| GET | `/notifications` | Newest first. Query `page`, `pageSize`, `unread=true\|false` |
+| GET | `/notifications/unread-count` | `{ unreadCount }` |
+| POST | `/notifications/:id/read` | The notification |
+| POST | `/notifications/read-all` | `{ updated, unreadCount }` |
+
+```json
+{
+  "id": "uuid",
+  "type": "leave.approved",
+  "title": "Leave request approved",
+  "body": "Your leave request for Casual Leave (2026-04-06) was approved.",
+  "entityType": "leave",
+  "entityId": "uuid",
+  "isRead": false,
+  "readAt": null,
+  "createdAt": "2027-01-02T09:49:10.302Z"
+}
+```
+
+`entityType` is `leave`, `correction_request`, `task`, or `project`. Types:
+
+- `leave.` and `correction_request.` followed by `created`, `approved`, `rejected`, `cancelled`. New requests go to the direct manager, or to ADMIN and HR when there is none.
+- `task.assigned`, `task.unassigned`, `task.due_date_changed`, `task.cancelled`, `task.commented`, `task.blocked`, `task.done`.
+- `project.manager_assigned`, `project.lead_added`, `project.member_added`, `project.removed`.
+
+The person who acted is not notified. Show `title` and `body` as plain text.
+
+### Live updates with Socket.IO
+
+```js
+import { io } from 'socket.io-client';
+
+const socket = io('http://localhost:4001', {
+  auth: (cb) => cb({ token: getAccessToken() }),
+});
+```
+
+Connect to the backend origin without `/api/v1`. The server only sends events. Up to 10 connections per user.
+
+| Event | Payload |
+|---|---|
+| `notification:new` | `{ notification, unreadCount }` |
+| `notification:read` | `{ id, all, readAt, unreadCount }` |
+| `data:changed` | `{ resource, id, action, at }` |
+| `session:ended` | `{ reason }` |
+
+`resource` is `task`, `project`, `leave`, `correction_request`, `attendance`, or `dashboard`. `data:changed` carries no record data and goes only to users who may see that record. Refetch it from the API.
+
+- Refetch visible data and the unread count on every `connect`, because missed events are not replayed.
+- Debounce refetches by 300-500 ms. A `404` afterwards means access was lost.
+- On a `dashboard` event with no matching record event, also refetch open task and project views.
+- After `session:ended` the server disconnects. On `TOKEN_EXPIRED` refresh the token and call `socket.connect()`. On `ROLE_CHANGED` reload the user and reconnect. Otherwise sign out.
+- On `connect_error` with `err.data.code` `UNAUTHORIZED`, refresh once and retry.
+
+## Frontend implementation guide
+
+This guide shows how to build the screens for the features above. The examples follow the web app in `frontend/payroll-admin/frontend/src`. File names, tag names, and helpers mentioned here come from that app. The same rules apply to the mobile app.
+
+Suggested order: extend `team.js`, add live updates and notifications, then the dashboard, self check-in, correction requests, forgot password, my profile, and employee import.
+
+### Prepare the API client
+
+`services/team.js` needs a few additions before the new screens can work.
+
+- **Socket token.** Export `const getAccessToken = () => accessToken` and `const apiBase = base`. Keep the token in memory only.
+- **Public calls.** `teamRequest` needs a signed-in user. Add `forgotPassword(body)` and `resetPassword(body)` that call the internal `request(path, "POST", body)`.
+- **File upload.** When `body` is `FormData`, send it as it is and leave out `Content-Type`, so the browser adds the multipart boundary.
+- **File download.** Add a download option that returns `await response.blob()` on success and still parses JSON on errors. Go through `teamRequest` so an expired token is refreshed.
+- **Error details.** Keep `error.details` for `/punches/me`, `/corrections/requests`, `/employees/import`, `/auth/forgot-password`, and `/auth/reset-password`. Keep the existing `if (closed)` branch first so closed-month details survive.
+- **Error code.** `queryTeam` in `services/directoryApi.js` drops `error.code`. Copy it into the returned error when a screen needs it. The reset page can call `resetPassword` directly, which also keeps the password out of Redux.
+
+```js
+const isForm = body instanceof FormData;
+if (body && !isForm) headers["Content-Type"] = "application/json";
+const response = await fetch(base + path, {
+  method, headers, credentials: "include", cache: "no-store",
+  body: isForm ? body : body ? JSON.stringify(body) : undefined,
+});
+if (download && response.ok) return response.blob();
+const result = await response.json();
+```
+
+Pass `download` through `teamRequest` to `request`.
+
+### Register cache tags
+
+Add these new tag types and every existing type the socket code invalidates to `tagTypes` in `services/api.js`. RTK Query ignores a tag type that no loaded module has registered.
+
+| New tag | Used by |
+|---|---|
+| `Dashboard` | `GET /dashboard` |
+| `Notification` | `GET /notifications` |
+| `UnreadCount` | `GET /notifications/unread-count` |
+| `SelfPunch` | `GET /punches/me/today` and `GET /punches/me` |
+| `CorrectionRequest` | Own and approver correction request lists and details |
+| `MyProfile` | `GET /employees/me` |
+
+```js
+// Add to tagTypes in services/api.js
+"Dashboard", "Notification", "UnreadCount", "SelfPunch", "CorrectionRequest", "MyProfile",
+"Task", "TaskAssignee", "TaskDetail", "TaskActivity", "Project", "ProjectTeam", "ProjectTasks",
+"LeaveRequest", "LeaveBalance", "AttendanceDay", "AttendanceMonth", "Correction",
+```
+
+### Map events to cache tags
+
+Invalidate tags and let RTK Query refetch. The person who made the change also receives `data:changed`, so keep the existing `invalidatesTags` on mutations. That way the screen still updates when the socket is down.
+
+| `data:changed` | Tags to invalidate |
+|---|---|
+| `task` with `action: "commented"` | `TaskDetail` and `TaskActivity` for that `id` |
+| `task`, any other action | `{ type: "Task", id: "LIST" }`, `Task`, `TaskAssignee`, `TaskDetail`, `TaskActivity` for that `id`, and all of `ProjectTasks` |
+| `project` | `{ type: "Project", id: "LIST" }`, `Project` and `ProjectTeam` for that `id`, and all of `Task`, `TaskAssignee`, `TaskDetail`, `TaskActivity`, `ProjectTasks` |
+| `leave` | `LeaveRequest`, `LeaveBalance`, `AttendanceDay`, `AttendanceMonth` |
+| `correction_request` | `CorrectionRequest`, `AttendanceMonth` |
+| `correction_request` with `action: "approved"` | Also `Correction`, `AttendanceDay`, `SelfPunch` |
+| `attendance` | `AttendanceDay`, `AttendanceMonth`, `SelfPunch`, `Correction` |
+| `dashboard` | `Dashboard` |
+| `dashboard` with no record event having the same `at` | Also all task and project tags, because the user lost access to one of them |
+| `connect` (first connection and every reconnect) | Every tag in this table plus `Notification` and `UnreadCount` |
+
+- A project change can change which tasks a user sees, so refresh all task tags.
+- `attendance` events can have `id: null`, for example after a recalculation or a month close. Always refresh the whole type.
+- Treat an unknown `action` like any other change to that resource. Ignore an unknown `resource`.
+- Employee, shift, holiday, settings, and leave type or balance edits send no events. Refetch those screens when they open or when the window regains focus.
+
+```js
+// services/realtimeTags.js
+const WORK = ["Task", "TaskAssignee", "TaskDetail", "TaskActivity", "Project", "ProjectTeam", "ProjectTasks"];
+const ALL = [...WORK, "LeaveRequest", "LeaveBalance", "AttendanceDay", "AttendanceMonth",
+  "Correction", "CorrectionRequest", "SelfPunch", "Dashboard", "Notification", "UnreadCount"];
+const forId = (types, id) => types.map(type => (id ? { type, id } : type));
+
+export function tagsFor({ resource, id, action }) {
+  switch (resource) {
+    case "task":
+      return action === "commented"
+        ? forId(["TaskDetail", "TaskActivity"], id)
+        : [{ type: "Task", id: "LIST" }, "ProjectTasks",
+          ...forId(["Task", "TaskAssignee", "TaskDetail", "TaskActivity"], id)];
+    case "project":
+      return [{ type: "Project", id: "LIST" }, ...forId(["Project", "ProjectTeam"], id),
+        "Task", "TaskAssignee", "TaskDetail", "TaskActivity", "ProjectTasks"];
+    case "leave":
+      return ["LeaveRequest", "LeaveBalance", "AttendanceDay", "AttendanceMonth"];
+    case "correction_request":
+      return ["CorrectionRequest", "AttendanceMonth",
+        ...(action === "approved" ? ["Correction", "AttendanceDay", "SelfPunch"] : [])];
+    case "attendance":
+      return ["AttendanceDay", "AttendanceMonth", "SelfPunch", "Correction"];
+    case "dashboard":
+      return ["Dashboard"];
+    default:
+      return [];
+  }
+}
+
+export function createRefresher(dispatch, api) {
+  const pending = new Map();
+  let timer;
+  let lastRecordAt;
+
+  const queue = tags => {
+    for (const tag of tags) pending.set(JSON.stringify(tag), tag);
+    // A fixed window keeps a steady stream of events from delaying the refresh forever.
+    timer ??= setTimeout(() => {
+      timer = undefined;
+      const batch = [...pending.values()];
+      pending.clear();
+      dispatch(api.util.invalidateTags(batch));
+    }, 400);
+  };
+
+  return {
+    queue,
+    refreshAll: () => queue(ALL),
+    onChange(event) {
+      if (event.resource !== "dashboard") lastRecordAt = event.at;
+      else if (event.at !== lastRecordAt) queue(WORK);
+      queue(tagsFor(event));
+    },
+    stop() {
+      clearTimeout(timer);
+      pending.clear();
+    },
+  };
+}
+```
+
+The record event always arrives just before its `dashboard` event.
+
+### Connect the socket
+
+Install `socket.io-client` (version 4). Open one connection per browser tab, after sign-in. Skip it for `PLATFORM_ADMIN` and while `mustChangePassword` is true.
+
+```js
+// services/realtime.js
+import { io } from "socket.io-client";
+import { api } from "./api.js";
+import { apiBase, getAccessToken, getUser, logout, refreshSession, teamRequest } from "./team.js";
+import { createRefresher } from "./realtimeTags.js";
+
+export function startRealtime(dispatch, { onNotification } = {}) {
+  const origin = new URL(apiBase, window.location.origin).origin;
+  const refresher = createRefresher(dispatch, api);
+  let stopped = false;
+  let usedToken;
+  let authRetried = false;
+  let retryTimer;
+
+  const socket = io(origin, {
+    // Called on every attempt, so a reconnect uses the newest token.
+    auth: cb => {
+      usedToken = getAccessToken();
+      cb({ token: usedToken });
+    },
+    reconnectionDelayMax: 10000,
+  });
+
+  const reconnect = () => {
+    if (!stopped && getUser() && !getUser().mustChangePassword) socket.connect();
+  };
+  const retryLater = () => {
+    clearTimeout(retryTimer);
+    retryTimer = setTimeout(reconnect, 15000);
+  };
+  const renew = async () => {
+    try {
+      // A REST call may already have refreshed the token.
+      if (usedToken === getAccessToken()) await refreshSession();
+      reconnect();
+    } catch {
+      // refreshSession clears the user when the session is really over.
+      if (getUser()) retryLater();
+    }
+  };
+  const reloadUser = async () => {
+    try {
+      await teamRequest("/auth/me");
+      reconnect();
+    } catch {
+      if (getUser()) retryLater();
+    }
+  };
+
+  socket.on("connect", () => {
+    authRetried = false;
+    refresher.refreshAll();
+  });
+  socket.on("data:changed", refresher.onChange);
+  socket.on("notification:new", ({ notification }) => {
+    refresher.queue(["Notification", "UnreadCount", "Dashboard"]);
+    onNotification?.(notification);
+  });
+  socket.on("notification:read", () => {
+    refresher.queue(["Notification", "UnreadCount", "Dashboard"]);
+  });
+
+  socket.on("session:ended", ({ reason }) => {
+    if (reason === "TOKEN_EXPIRED") renew();
+    else if (reason === "ROLE_CHANGED") {
+      dispatch(api.util.resetApiState());
+      reloadUser();
+    } else if (reason === "PASSWORD_CHANGE_REQUIRED") reloadUser();
+    else logout();
+  });
+
+  socket.on("connect_error", err => {
+    // Network errors: Socket.IO retries by itself.
+    if (socket.active) return;
+    const code = err.data?.code;
+    if (code === "UNAUTHORIZED") {
+      if (authRetried) {
+        authRetried = false;
+        return retryLater();
+      }
+      authRetried = true;
+      renew();
+    } else if (code === "PASSWORD_CHANGE_REQUIRED") reloadUser();
+    else if (code !== "FORBIDDEN") retryLater();
+  });
+
+  return () => {
+    stopped = true;
+    clearTimeout(retryTimer);
+    refresher.stop();
+    socket.removeAllListeners();
+    socket.disconnect();
+  };
+}
+```
+
+```jsx
+// In the signed-in layout
+const userId = user?.id;
+const companyId = user?.company?.id;
+const blocked = Boolean(user?.mustChangePassword);
+
+useEffect(() => {
+  if (!userId || !companyId || blocked) return undefined;
+  return startRealtime(dispatch);
+}, [dispatch, userId, companyId, blocked]);
+```
+
+Depend on the ids. `team.js` publishes a new user object after every refresh, and depending on that object would reopen the socket each time. The cleanup function closes the socket on logout or account change. `app/store.js` already clears the cache on logout.
+
+| `session:ended` reason | What to do |
+|---|---|
+| `TOKEN_EXPIRED` | Normal. Refresh the token and reconnect |
+| `ROLE_CHANGED` | Clear cached data, reload the user, reconnect |
+| `PASSWORD_CHANGE_REQUIRED` | Reload the user so the change-password screen opens |
+| `LOGOUT`, `SESSION_EXPIRED`, `SESSION_REVOKED`, `TOKEN_REUSE`, `PASSWORD_CHANGED`, `PASSWORD_RESET`, `USER_DEACTIVATED`, `ACCESS_REVOKED`, or anything else | Sign out and show the login page |
+
+| `connect_error` code | What to do |
+|---|---|
+| No code | Wait. Socket.IO reconnects by itself |
+| `UNAUTHORIZED` | Refresh the token and retry |
+| `PASSWORD_CHANGE_REQUIRED` | Reload the user |
+| `FORBIDDEN` | Stop trying |
+| `RATE_LIMITED` (more than 10 connections) or `INTERNAL_ERROR` | Retry later |
+
+Socket.IO does not retry after the server refuses or closes a connection, which is why the code calls `socket.connect()`.
+
+### Reconnect and fallback
+
+- Events sent while the socket was offline are lost. The `connect` handler covers this by refreshing everything.
+- Call `setupListeners(store.dispatch)` once and set `refetchOnFocus` and `refetchOnReconnect` on live screens.
+- While the socket is disconnected, poll the unread count and the open screen about every 60 seconds. Stop polling after `connect`.
+- Refetch the dashboard and self check-in state when the company date changes.
+- Behind a reverse proxy, forward `/socket.io/` with WebSocket upgrade headers. The frontend origin must be listed in the backend `CORS_ORIGIN`.
+
+### Protect form input
+
+A live update may replace cached data at any moment. It must never erase what the user is typing.
+
+- Copy server data into form state once, when the form opens. Do not reset the form in an effect that depends on the fetched record, and do not use `updatedAt` as a React `key`.
+- Keep comment boxes, reject notes, and progress sliders in local state. Clear them only after a successful save.
+- If the record changes while the form is dirty, keep the draft and show "This was updated by someone else" with a **Load latest** button.
+- If the form is untouched, apply the new values silently.
+- On save, send only the fields the user changed, so older values in the form do not overwrite someone else's edit.
+- Keep filters, page number, scroll position, and expanded rows during a background refetch. Show the full-page loader only for `isLoading`.
+- If the record can no longer be edited, for example a request someone else approved, disable saving and explain why.
+- If a detail refetch returns `404`, hide the stale record. RTK Query keeps the old `data` after a failed refetch, so check `error` first. Show "This item is no longer available" and a link back to the list.
+
+```jsx
+const [base, setBase] = useState(record);
+const [draft, setDraft] = useState(() => toDraft(record));
+const dirty = !sameDraft(draft, toDraft(base));
+const stale = record.updatedAt !== base.updatedAt;
+
+const loadLatest = () => {
+  setBase(record);
+  setDraft(toDraft(record));
+};
+
+useEffect(() => {
+  if (stale && !dirty) loadLatest();
+}, [record, stale, dirty]);
+```
+
+Mount this form only after `record` has loaded. `toDraft` and `sameDraft` are helpers you write for each form. After a successful save, set `base` and `draft` from the saved record so the user's own change is not reported as someone else's.
+
+### Notifications screen
+
+- Put a bell with the unread count in the header. Load the count from `GET /notifications/unread-count`.
+- Load the list when the panel opens. Offer **All** and **Unread** tabs, paging with `meta`, and **Mark all as read**.
+- On click, mark the item read and navigate. Navigate even if marking read fails.
+- Render `title` and `body` as text. Never use `dangerouslySetInnerHTML`.
+- Show a toast only for `notification:new`. Skip toasts for items loaded on reconnect.
+- If you write `unreadCount` from an event straight into the cache, replace the value. Do not add or subtract one.
+
+| Notification | Opens |
+|---|---|
+| `leave.created`, `correction_request.created` | Approver view of that request |
+| `*.approved`, `*.rejected` | The employee's own view of that request |
+| `correction_request.cancelled` | Approver view |
+| `leave.cancelled` | Either side can receive it. Try the own view first. If that returns `404` and the user is an approver, open the approver view |
+| `task.*` | Task detail |
+| `project.*` | Project detail |
+| `task.unassigned`, `project.removed` | The task or project list |
+| Unknown `entityType` | Nothing. Just mark it read |
+
+### Dashboard screen
+
+- Build the page from the sections that are present. Show personal cards when `me` is set and team cards when `team` is set. A manager sees both.
+- Title the team section "Company" for `scope: "COMPANY"` and "My team" for `scope: "TEAM"`.
+- Use `total` for counts and link to the full list when `total` is larger than `items.length`.
+- `me.todayAttendance` is `null` before any attendance exists today. Show "Not marked yet".
+- `me.leaveBalances.balances` is an array. Each item has `leaveType`, `allocated`, `used`, `pending`, and `available`.
+- `me.monthAttendance.byStatus` and `team.todayAttendance.byStatus` are keyed by attendance status. Show `workedMinutes` as hours and minutes.
+- Link `overdue`, `dueToday`, and pending approvals to the matching filtered lists.
+- `upcomingHolidays[].daysAway` is `0` for today.
+- Take the check-in button state from `GET /punches/me/today`.
+
+### Self check-in screen
+
+- Add `{ key: "attendanceSelfCheckInEnabled", label: "Self check-in", toggle: true }` to `services/settingsFields.js`. Invalidate `SelfPunch` after saving.
+- Decide whether to show the card from `GET /punches/me/today`. Hide it on `404` or `DISABLED`.
+- For other `blockedReason` values, show a short explanation and no button.
+
+| State | Button |
+|---|---|
+| `NOT_CHECKED_IN` | **Check in** sends `CHECK_IN` |
+| `CHECKED_IN` | **Check out** sends `CHECK_OUT` |
+| `CHECKED_OUT` with `checkOutAvailableAt` | **Update check-out** sends `CHECK_OUT` after a confirmation |
+
+- Keep check-out disabled until `checkOutAvailableAt`. Measure time with the server clock: `const offset = Date.parse(serverTime) - Date.now()`, then compare with `Date.now() + offset`.
+- Disable the button while the request runs. Send only `action` and `source`.
+- Refetch `SelfPunch` after success and after any error. On success also invalidate `AttendanceDay`, `AttendanceMonth`, and `Dashboard`.
+- Label the card with `shiftDate`, which can be yesterday for a night shift.
+- Add `WEB` and `MOBILE` to the punch source filter in `components/attendance/AttendanceTable.jsx`, and accept `SELF` wherever punch methods are listed.
+
+### Correction request screens
+
+**Employee form**
+
+- Open it from an attendance day with `shiftDate` filled in, or from a "My correction requests" page.
+- Let the user fill in check-in, check-out, or both. Omit an empty time.
+- Convert the entered time in the company timezone with `localInstant(date, time, zone)` from `utils/companyTime.js`. The backend accepts the `Z` form it returns. For a night shift, let the user pick the next date for check-out.
+- Show `details.fieldErrors` from a `422` and `details.field` from a `409` next to the input.
+- Show **Cancel** only while `PENDING`. Show `decisionNote` on decided requests.
+
+**Approver inbox**
+
+- Show it to ADMIN, HR, and MANAGER, filtered to `status=PENDING` by default.
+- Hide the decision buttons on the user's own request.
+- On approve, omit an empty `note`, because `""` fails validation. On reject, require 5-500 characters.
+- On `409`, show the message and refetch. Someone else may have decided, or the employee may have cancelled.
+- After any successful action, invalidate the same tags as the matching event, plus `Dashboard`.
+
+**Month closing**
+
+Add `pendingCorrectionRequests: "Pending correction requests"` to `groups` in `pages/MonthClosing.jsx`. Each item has `id`, `shiftDate`, and `employee`. Without this, a month can be blocked with no visible reason.
+
+### Forgot password screens
+
+1. Add a **Forgot password?** link on the login page. Prefill `companyCode` and `email` from the login form.
+2. After `200`, always show the same confirmation and suggest checking spam. Disable resending for 60 seconds.
+3. Make `/reset-password` a public route that works whether or not someone is signed in. Set the backend `APP_URL` to the frontend origin.
+4. Read `token` once into component state, then remove it with `history.replaceState`. Keep it out of storage, logs, and analytics. If the page is reloaded after that, ask the user to open the email link again.
+5. Ask for the new password twice and check the rules before sending. Send only `token` and `newPassword`.
+6. On `200`, clear any local session and go to login with a success message. On `INVALID_RESET_TOKEN`, offer a link to request a new email. On `422`, keep the token and show the field error. On `429`, ask the user to wait.
+
+In development with an empty `SMTP_HOST`, the backend prints the reset link in its log.
+
+### My profile and import screens
+
+- **My profile.** Reuse the employee detail layout without edit controls. On `404`, show "No employee profile is linked to this login".
+- **Import.** Show it only to ADMIN and HR, as four steps:
+
+1. Download the template. Name the file yourself, for example `employee-import-template.xlsx`, because the browser cannot read `Content-Disposition` across origins. Remind the user to replace the example row.
+2. Choose a file. Check the extension and the 2 MB limit, then call `POST /employees/import?dryRun=true`.
+3. Show the counts and an error table with row, column, and message. Label a `null` field as "Whole row". Enable **Import** only when `valid` is true. Choosing another file clears the result.
+4. Upload the same file to `POST /employees/import`. On `201`, show `importedCount` and invalidate `Employee`, `TeamEmployee`, `Dashboard`, and `AttendanceMonth`.
+
+```js
+const form = new FormData();
+form.append("file", file);
+const { data } = await teamRequest("/employees/import?dryRun=true", "POST", form);
+```
+
+On `422`, use `error.details.errors` for the table when it exists. Otherwise show `error.message`, which covers header and row-limit problems. On `409`, run the check again. Do not retry a save automatically after a network error, because it may have succeeded. Reload the employee list first.
+
+### Mobile notes
+
+- Use the same `socket.io-client` setup and send `source: "MOBILE"` for self check-in.
+- Disconnect in the background and reconnect when the app becomes active. The `connect` handler refreshes the data.
+- Socket events arrive only while the app is open. The backend has no push notifications for a closed app.
+
+### Testing checklist
+
+Use two browsers or a private window, one signed in as a manager and one as their employee.
+
+**Live updates**
+
+- [ ] Assigning a task shows it on the employee's screen and raises the bell count without a reload.
+- [ ] Only one socket connection is open per tab, including after a token refresh.
+- [ ] Going offline, making a change in the other browser, and coming back online shows that change.
+- [ ] Removing the employee from a task while it is open replaces the detail with the unavailable message.
+- [ ] A half-typed comment or edit survives an update from the other user.
+- [ ] The connection recovers by itself after the access token expires.
+- [ ] Changing a user's role updates their menu. Deactivating them signs them out.
+- [ ] Logging out closes the socket, and the next user sees none of the previous data.
+- [ ] With the socket blocked, screens still work and polling runs.
+
+**Notifications and dashboard**
+
+- [ ] Reading a notification in one tab lowers the count in another tab of the same user.
+- [ ] Each notification type opens the right screen.
+- [ ] An employee sees only personal cards, a manager sees both sections, and an unlinked admin sees only company cards.
+
+**Self check-in and corrections**
+
+- [ ] The check-in card is hidden until the setting is turned on.
+- [ ] Check in, wait, check out, and update check-out all work. A double click creates one punch.
+- [ ] A wrong device clock does not enable check-out early.
+- [ ] An employee without a shift sees the explanation.
+- [ ] A correction request reaches the manager, and approval updates attendance on both screens.
+- [ ] Rejecting without a note is blocked, and approving without a note works.
+- [ ] A night-shift check-out after midnight is accepted for the previous `shiftDate`.
+- [ ] A pending request appears as a month-closing blocker.
+
+**Password, profile, and import**
+
+- [ ] Known and unknown emails show the same confirmation.
+- [ ] The reset link works once, removes the token from the address bar, and signs out other sessions.
+- [ ] A weak password shows an error and the same link still works afterwards.
+- [ ] My profile loads for an employee and shows the empty state for an unlinked login.
+- [ ] Both templates download. A file with one bad row lists the error and saves nothing.
+- [ ] A valid file imports every row and the employee list updates.
+
 ## Checks the form should handle
 
 | Action | Result |
@@ -2339,3 +3022,7 @@ List calls return the same task shape without checklist, comments, or proofs, pl
 19. Company settings screen for ADMIN and HR: timezone, attendance percents and short-day switch, break rule, repeat-punch minutes, single-punch status, half-day/short/hourly leave switches and charges, hourly max hours, and payroll day basis. Show the saved values on attendance and leave forms. Enable `SHORT` and `HOURLY` on the leave form only when the company and leave type allow them.
 20. Project team screen: create a project, add members directly under the manager or under optional team leads, and move members between them. Show only projects the login belongs to, except ADMIN and HR.
 21. Tasks board or list with filters for status, project, assignee, due date, and overdue. Employee create form for a personal task. Manager and team-lead assign form loaded from `/tasks/assignees?projectId=`. Manager non-project assign form loaded from `/tasks/assignees`. ADMIN and HR department assign. Task detail with per-assignee progress, checklist, comments, proof links, and activity.
+22. Forgot password and `/reset-password` pages.
+23. My profile, check-in button, attendance correction requests and approvals.
+24. Employee import with template download, dry-run preview, and per-row errors.
+25. Dashboard, notification bell, and live refresh over Socket.IO.

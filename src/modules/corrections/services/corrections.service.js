@@ -7,6 +7,17 @@ const { toDateOnly } = require('../../shifts/utils/shift-time');
 const { NotFoundError, ConflictError } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
 const logger = require('../../../config/logger');
+const { publishAttendanceChanged } = require('../../attendance/utils/attendance-events');
+
+function publishCorrection(correction, actor) {
+  return publishAttendanceChanged({
+    companyId: correction.companyId,
+    employeeId: correction.employeeId,
+    shiftDate: correction.shiftDate,
+    actorUserId: actor.id,
+    data: { reason: 'CORRECTION', correctionId: correction.id, correctionType: correction.type },
+  });
+}
 
 function dateRange(from, to) {
   const range = {};
@@ -72,6 +83,7 @@ class CorrectionsService {
       punchId: correction.punchId,
       actorId: actor.id,
     });
+    await publishCorrection(correction, actor);
     return correction;
   }
 
@@ -90,6 +102,7 @@ class CorrectionsService {
       punchId,
       actorId: actor.id,
     });
+    await publishCorrection(correction, actor);
     return correction;
   }
 
@@ -108,6 +121,7 @@ class CorrectionsService {
       punchId,
       actorId: actor.id,
     });
+    await publishCorrection(correction, actor);
     return correction;
   }
 

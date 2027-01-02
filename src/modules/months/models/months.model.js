@@ -60,7 +60,7 @@ class MonthsModel {
     const companyId = requireCompanyId();
 
     try {
-      const [pendingLeaves, inProgress, missingPunches, missingShifts] = await this.db.$transaction([
+      const [pendingLeaves, inProgress, missingPunches, missingShifts, pendingCorrectionRequests] = await this.db.$transaction([
         this.db.leaveRequest.findMany({
           where: {
             companyId,
@@ -117,9 +117,15 @@ class MonthsModel {
           orderBy: { employeeCode: 'asc' },
           take: BLOCKER_SAMPLE_LIMIT,
         }),
+        this.db.correctionRequest.findMany({
+          where: { companyId, status: 'PENDING', shiftDate: range },
+          select: { id: true, shiftDate: true, employee: { select: { id: true, employeeCode: true, firstName: true, lastName: true } } },
+          orderBy: [{ shiftDate: 'asc' }, { id: 'asc' }],
+          take: BLOCKER_SAMPLE_LIMIT,
+        }),
       ]);
 
-      const [pendingLeaveCount, inProgressCount, missingPunchCount, missingShiftCount] = await this.db.$transaction([
+      const [pendingLeaveCount, inProgressCount, missingPunchCount, missingShiftCount, pendingCorrectionRequestCount] = await this.db.$transaction([
         this.db.leaveRequest.count({
           where: { companyId, status: 'PENDING', fromDate: { lte: range.lte }, toDate: { gte: range.gte } },
         }),
@@ -142,10 +148,12 @@ class MonthsModel {
             },
           },
         }),
+        this.db.correctionRequest.count({ where: { companyId, status: 'PENDING', shiftDate: range } }),
       ]);
 
       return {
         pendingLeaves: { count: pendingLeaveCount, items: pendingLeaves },
+        pendingCorrectionRequests: { count: pendingCorrectionRequestCount, items: pendingCorrectionRequests },
         inProgressDays: { count: inProgressCount, items: inProgress },
         missingPunches: { count: missingPunchCount, items: missingPunches },
         missingShifts: { count: missingShiftCount, items: missingShifts },
@@ -159,9 +167,10 @@ class MonthsModel {
     const { from, to } = rangeOf(month);
     const employeeIds = await attendanceModel.findEmployeeIdsForCalculation({ from, to });
     const failedEmployeeIds = [];
+    const changes = { changed: 0 };
     for (const employeeId of employeeIds) {
       try {
-        await attendanceModel.recalculateEmployee(employeeId, from, to, now);
+        await attendanceModel.recalculateEmployee(employeeId, from, to, now, changes);
       } catch (error) {
         failedEmployeeIds.push(employeeId);
         logger.error('Month recalculation failed for employee', {
@@ -171,14 +180,14 @@ class MonthsModel {
         });
       }
     }
-    return { employeesProcessed: employeeIds.length - failedEmployeeIds.length, failedEmployeeIds };
+    return { employeesProcessed: employeeIds.length - failedEmployeeIds.length, failedEmployeeIds, recordsChanged: changes.changed };
   }
 
   async blockerCounts(tx, month) {
     const { from, to } = rangeOf(month);
     const range = { gte: toDateOnly(from), lte: toDateOnly(to) };
     const companyId = requireCompanyId();
-    const [pendingLeaves, inProgressDays, missingPunches, missingShifts] = await Promise.all([
+    const [pendingLeaves, inProgressDays, missingPunches, missingShifts, pendingCorrectionRequests] = await Promise.all([
       tx.leaveRequest.count({
         where: { companyId, status: 'PENDING', fromDate: { lte: range.lte }, toDate: { gte: range.gte } },
       }),
@@ -201,8 +210,9 @@ class MonthsModel {
           },
         },
       }),
+      tx.correctionRequest.count({ where: { companyId, status: 'PENDING', shiftDate: range } }),
     ]);
-    return { pendingLeaves, inProgressDays, missingPunches, missingShifts };
+    return { pendingLeaves, pendingCorrectionRequests, inProgressDays, missingPunches, missingShifts };
   }
 
   async closeMonth({ month, note, actorId }) {
@@ -215,7 +225,7 @@ class MonthsModel {
             return { status: 'already_closed' };
           }
           const counts = await this.blockerCounts(tx, month);
-          if (counts.pendingLeaves + counts.inProgressDays + counts.missingPunches + counts.missingShifts > 0) {
+          if (counts.pendingLeaves + counts.pendingCorrectionRequests + counts.inProgressDays + counts.missingPunches + counts.missingShifts > 0) {
             return { status: 'blocked', counts };
           }
           const closed = await tx.attendanceMonth.update({

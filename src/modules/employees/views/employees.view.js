@@ -86,7 +86,28 @@ function status(payload) {
   };
 }
 
+function importResult(result) {
+  return {
+    dryRun: result.dryRun,
+    valid: result.valid,
+    totalRows: result.totalRows,
+    validRows: result.validRows,
+    invalidRows: result.invalidRows,
+    errorCount: result.errorCount,
+    importedCount: result.importedCount,
+    errors: result.errors.map(({ row, field, message }) => ({ row, field, message })),
+    employees: result.employees.map(({ row, id, data }) => ({
+      row,
+      id,
+      employeeCode: data.employeeCode,
+      fullName: `${data.firstName} ${data.lastName}`.trim(),
+      email: data.email,
+    })),
+  };
+}
+
 module.exports = {
+  importResult,
   one,
   many,
   status,

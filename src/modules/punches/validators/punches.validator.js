@@ -4,7 +4,10 @@ const {
   DATE_ONLY_REGEX,
   OFFSET_DATETIME_REGEX,
   PUNCH_METHODS,
-  PUNCH_SOURCES,
+  FILTER_PUNCH_METHODS,
+  FILTER_PUNCH_SOURCES,
+  SELF_PUNCH_ACTIONS,
+  SELF_PUNCH_SOURCES,
   API_PUNCH_SOURCES,
   SORTABLE_FIELDS,
   SORT_ORDERS,
@@ -78,42 +81,72 @@ const punchIdSchema = z.object({
   query: z.object({}).optional(),
 });
 
+const listFields = {
+  page: z.coerce.number().int().min(1).optional(),
+  pageSize: z.coerce.number().int().min(1).max(100).optional(),
+  source: z.enum(FILTER_PUNCH_SOURCES, 'Source must be TERMINAL, MANUAL, SIMULATOR, WEB, or MOBILE').optional(),
+  method: z.enum(FILTER_PUNCH_METHODS, 'Method must be FINGERPRINT, FACE, MANUAL, or SELF').optional(),
+  isIgnored: z
+    .enum(['true', 'false'])
+    .optional()
+    .transform((value) => (value === undefined ? undefined : value === 'true')),
+  from: z
+    .string()
+    .regex(DATE_ONLY_REGEX, 'from must be YYYY-MM-DD')
+    .refine(isRealDate, 'from is not a real date')
+    .optional(),
+  to: z
+    .string()
+    .regex(DATE_ONLY_REGEX, 'to must be YYYY-MM-DD')
+    .refine(isRealDate, 'to is not a real date')
+    .optional(),
+  sortBy: z.enum(SORTABLE_FIELDS).optional(),
+  sortOrder: z.enum(SORT_ORDERS).optional(),
+};
+
+const listQuery = (fields) =>
+  z.object(fields).refine((query) => !query.from || !query.to || query.from <= query.to, {
+    message: 'from cannot be after to',
+    path: ['from'],
+  });
+
 const listPunchesSchema = z.object({
   body: z.object({}).optional(),
   params: z.object({}).optional(),
-  query: z
-    .object({
-      page: z.coerce.number().int().min(1).optional(),
-      pageSize: z.coerce.number().int().min(1).max(100).optional(),
-      employeeId: z.string().uuid('Employee id must be a valid UUID').optional(),
-      employeeCode: employeeCodeSchema.optional(),
-      source: z.enum(PUNCH_SOURCES, 'Source must be TERMINAL, MANUAL, or SIMULATOR').optional(),
-      method: z.enum(PUNCH_METHODS, 'Method must be FINGERPRINT, FACE, or MANUAL').optional(),
-      isIgnored: z
-        .enum(['true', 'false'])
-        .optional()
-        .transform((value) => (value === undefined ? undefined : value === 'true')),
-      from: z
-        .string()
-        .regex(DATE_ONLY_REGEX, 'from must be YYYY-MM-DD')
-        .refine(isRealDate, 'from is not a real date')
-        .optional(),
-      to: z
-        .string()
-        .regex(DATE_ONLY_REGEX, 'to must be YYYY-MM-DD')
-        .refine(isRealDate, 'to is not a real date')
-        .optional(),
-      sortBy: z.enum(SORTABLE_FIELDS).optional(),
-      sortOrder: z.enum(SORT_ORDERS).optional(),
-    })
-    .refine((query) => !query.from || !query.to || query.from <= query.to, {
-      message: 'from cannot be after to',
-      path: ['from'],
-    }),
+  query: listQuery({
+    ...listFields,
+    employeeId: z.string().uuid('Employee id must be a valid UUID').optional(),
+    employeeCode: employeeCodeSchema.optional(),
+  }),
+});
+
+const myPunchesSchema = z.object({
+  body: z.object({}).optional(),
+  params: z.object({}).optional(),
+  query: listQuery(listFields),
+});
+
+const myTodaySchema = z.object({
+  body: z.object({}).optional(),
+  params: z.object({}).optional(),
+  query: z.object({}).optional(),
+});
+
+// Strict so a client cannot send its own punch time or employee.
+const selfPunchSchema = z.object({
+  body: z.strictObject({
+    action: z.enum(SELF_PUNCH_ACTIONS, 'Action must be CHECK_IN or CHECK_OUT'),
+    source: z.enum(SELF_PUNCH_SOURCES, 'Source must be WEB or MOBILE'),
+  }),
+  params: z.object({}).optional(),
+  query: z.object({}).optional(),
 });
 
 module.exports = {
   createPunchSchema,
   punchIdSchema,
   listPunchesSchema,
+  myPunchesSchema,
+  myTodaySchema,
+  selfPunchSchema,
 };

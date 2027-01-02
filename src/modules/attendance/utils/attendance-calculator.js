@@ -240,6 +240,7 @@ function calculateAttendanceDay({ date, shift, punches, leave: approvedLeave = n
 module.exports = {
   calculateAttendanceDay,
   buildPunchTimeline,
+  findLastDistinctPunch,
   shiftWindow,
   daysInRange,
   eachDate,

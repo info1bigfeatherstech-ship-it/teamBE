@@ -25,6 +25,7 @@ function one(record) {
     attendanceBreakRule: record.attendanceBreakRule,
     attendanceRepeatPunchMinutes: record.attendanceRepeatPunchMinutes,
     attendanceSinglePunchStatus: record.attendanceSinglePunchStatus,
+    attendanceSelfCheckInEnabled: record.attendanceSelfCheckInEnabled === true,
     leaveHalfDayEnabled: record.leaveHalfDayEnabled,
     leaveShortEnabled: record.leaveShortEnabled,
     leaveHourlyEnabled: record.leaveHourlyEnabled,

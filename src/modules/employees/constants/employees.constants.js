@@ -8,8 +8,10 @@ const EMPLOYMENT_TYPES = ['FULL_TIME', 'PART_TIME', 'CONTRACT', 'INTERN'];
 const EMPLOYEE_CODE_REGEX = /^[A-Z0-9][A-Z0-9_-]{1,29}$/;
 const PHONE_REGEX = /^\+?[0-9]{10,15}$/;
 const DATE_ONLY_REGEX = /^\d{4}-\d{2}-\d{2}$/;
+const MAX_MANAGER_CHAIN = 50;
 
 module.exports = {
+  MAX_MANAGER_CHAIN,
   MODULE_NAME,
   ROUTE_PREFIX,
   SORTABLE_FIELDS,

@@ -57,7 +57,29 @@ function createAuthRateLimiter() {
   });
 }
 
+function createForgotPasswordRateLimiter() {
+  return createLimiter({
+    windowMs: env.rateLimit.windowMs,
+    max: env.rateLimit.forgotPasswordMax,
+    prefix: 'rl:forgot-password:',
+    // Every valid request succeeds and may send an email, so all of them count.
+    skipSuccessfulRequests: false,
+    message: 'Too many password reset requests. Please try again later.',
+  });
+}
+
+function createResetPasswordRateLimiter() {
+  return createLimiter({
+    windowMs: env.rateLimit.windowMs,
+    max: env.rateLimit.resetPasswordMax,
+    prefix: 'rl:reset-password:',
+    message: 'Too many password reset attempts. Please try again later.',
+  });
+}
+
 module.exports = {
   createGlobalRateLimiter,
   createAuthRateLimiter,
+  createForgotPasswordRateLimiter,
+  createResetPasswordRateLimiter,
 };

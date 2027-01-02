@@ -13,7 +13,7 @@ class AttendanceController {
   });
 
   calculate = asyncHandler(async (req, res) => {
-    const result = await attendanceService.calculate(req.validated.body);
+    const result = await attendanceService.calculate(req.validated.body, undefined, req.user);
     return success(res, {
       message: result.failedEmployeeIds.length
         ? 'Attendance calculated with some failures'

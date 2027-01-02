@@ -8,6 +8,18 @@ const { getPagination, getPaginationMeta } = require('../../../common/utils/pagi
 const logger = require('../../../config/logger');
 const settingsService = require('../../settings/services/settings.service');
 
+const { publish } = require('../../../common/events/domain-events');
+
+function publishLeave(action, request, actor, data = {}) {
+  return publish({
+    type: `leave.${action}`,
+    entityId: request.id,
+    employeeId: request.employeeId,
+    actorUserId: actor.id,
+    data,
+  });
+}
+
 function fieldError(field, message) {
   return new ValidationError('Validation failed', { formErrors: [], fieldErrors: { [field]: [message] } });
 }
@@ -265,6 +277,7 @@ class LeavesService {
       })
     );
     logger.info('Leave request created', { requestId: request.id, employeeId, actorId: actor.id });
+    await publishLeave('created', { id: request.id, employeeId }, actor);
     return request;
   }
 
@@ -337,6 +350,7 @@ class LeavesService {
       requestId: id,
       actorId: actor.id,
     });
+    await publishLeave(approve ? 'approved' : 'rejected', current, actor);
     return result.request;
   }
 
@@ -358,6 +372,7 @@ class LeavesService {
       throw new ConflictError('Leave balance is inconsistent. Allocate the balance again');
     }
     logger.info('Leave request cancelled', { requestId: id, actorId: actor.id });
+    await publishLeave('cancelled', current, actor, { previousStatus: current.status });
     return result.request;
   }
 

@@ -100,6 +100,23 @@ function groupByEmployee(items) {
   return map;
 }
 
+function comparable(value) {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  return value instanceof Date ? value.getTime() : value;
+}
+
+/** True when recalculation would alter a stored day. The calculation time is ignored. */
+function dayChanged(existing, result) {
+  if (!existing) {
+    return true;
+  }
+  return Object.keys(result).some(
+    (key) => key !== 'calculatedAt' && comparable(existing[key]) !== comparable(result[key])
+  );
+}
+
 class AttendanceModel {
   get db() {
     return getRequiredPrisma();
@@ -114,8 +131,9 @@ class AttendanceModel {
    * The caller must already hold the employee row lock.
    * Inactive employees are recalculated only on days that have counted punches,
    * or that already have an attendance row. A provisional day that no longer applies is removed.
+   * When `changes` is given, changes.changed counts the days that were really altered.
    */
-  async recalculateInTransaction(tx, employee, from, to, now = new Date()) {
+  async recalculateInTransaction(tx, employee, from, to, now = new Date(), changes = null) {
     const joining = formatDateOnly(employee.dateOfJoining);
     const start = from < joining ? joining : from;
     if (start > to) {
@@ -167,8 +185,14 @@ class AttendanceModel {
 
     const existingRows = await tx.attendanceDay.findMany({
       where: { employeeId: employee.id, date: range },
-      select: { id: true, date: true, isFinalized: true },
+      ...(changes ? {} : { select: { id: true, date: true, isFinalized: true } }),
     });
+    const existingByDate = new Map(existingRows.map((row) => [formatDateOnly(row.date), row]));
+    const markChanged = () => {
+      if (changes) {
+        changes.changed += 1;
+      }
+    };
     const existingDays = new Set(existingRows.map((row) => formatDateOnly(row.date)));
     const openDays = new Map(
       existingRows.filter((row) => !row.isFinalized).map((row) => [formatDateOnly(row.date), row.id])
@@ -176,10 +200,14 @@ class AttendanceModel {
     const dropOpenDay = async (date) => {
       if (openDays.has(date)) {
         await tx.attendanceDay.delete({ where: { id: openDays.get(date) } });
+        markChanged();
       }
     };
 
     const companyId = employeeCompanyId(employee);
+    if (changes) {
+      changes.companyId = companyId;
+    }
     const { closed, company, holidays, policy } = await loadCompanyContext(tx, companyId, start, to);
     const tenant = getTenant() || {};
 
@@ -232,6 +260,9 @@ class AttendanceModel {
             update: result,
           });
           written += 1;
+          if (changes && dayChanged(existingByDate.get(date), result)) {
+            markChanged();
+          }
         }
         return written;
       }
@@ -327,7 +358,8 @@ class AttendanceModel {
     return written;
   }
 
-  async recalculateEmployee(employeeId, from, to, now) {
+  async recalculateEmployee(employeeId, from, to, now, changes = null) {
+    const local = changes ? { changed: 0 } : null;
     try {
       return await this.db.$transaction(
         async (tx) => {
@@ -341,10 +373,16 @@ class AttendanceModel {
             return 0;
           }
           // Read the clock after taking the lock so a waiting request cannot undo a newer result.
-          return this.recalculateInTransaction(tx, employee, from, to, now || new Date());
+          return this.recalculateInTransaction(tx, employee, from, to, now || new Date(), local);
         },
         { timeout: 15000 }
-      );
+      ).then((written) => {
+        if (local && local.changed > 0) {
+          changes.changed += local.changed;
+          changes.companyId = changes.companyId || local.companyId;
+        }
+        return written;
+      });
     } catch (error) {
       throw mapPrismaError(error, 'Failed to calculate attendance');
     }
@@ -389,7 +427,7 @@ class AttendanceModel {
             ...(afterId ? [{ id: { gt: afterId } }] : []),
           ],
         },
-        select: { id: true, employeeId: true, date: true },
+        select: { id: true, companyId: true, employeeId: true, date: true },
         orderBy: { id: 'asc' },
         take,
       });

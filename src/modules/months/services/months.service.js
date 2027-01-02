@@ -5,6 +5,8 @@ const { monthRange } = require('../../attendance/utils/attendance-calculator');
 const { todayInCompany } = require('../../shifts/utils/shift-time');
 const { ConflictError } = require('../../../common/errors/AppError');
 const logger = require('../../../config/logger');
+const { publish } = require('../../../common/events/domain-events');
+const { getCompanyId } = require('../../../common/tenant/context');
 
 function monthEnded(month, today = todayInCompany()) {
   return monthRange(month).to < today;
@@ -20,6 +22,7 @@ function displayStatus(record, month, today = todayInCompany()) {
 function blockerTotal(blockers) {
   return (
     blockers.pendingLeaves.count +
+    blockers.pendingCorrectionRequests.count +
     blockers.inProgressDays.count +
     blockers.missingPunches.count +
     blockers.missingShifts.count
@@ -81,6 +84,16 @@ class MonthsService {
     }
 
     const calculated = await monthsModel.recalculateMonth(month);
+    if (calculated.recordsChanged > 0) {
+      await publish({
+        type: 'attendance.changed',
+        companyId: getCompanyId(),
+        entityId: null,
+        employeeId: null,
+        actorUserId: actor.id,
+        data: { ...monthRange(month), reason: 'MONTH_CLOSE_RECALCULATION', recordsChanged: calculated.recordsChanged },
+      });
+    }
     if (calculated.failedEmployeeIds.length > 0) {
       throw new ConflictError('Attendance recalculation failed for some employees', {
         failedEmployeeIds: calculated.failedEmployeeIds,

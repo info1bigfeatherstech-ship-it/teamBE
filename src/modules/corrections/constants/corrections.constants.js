@@ -10,7 +10,13 @@ const OFFSET_DATETIME_REGEX =
 const MIN_REASON_LENGTH = 5;
 const MAX_REASON_LENGTH = 500;
 
+const REQUEST_STATUSES = ['PENDING', 'APPROVED', 'REJECTED', 'CANCELLED'];
+/** Most pending correction requests one employee can hold at a time. */
+const MAX_PENDING_REQUESTS = 10;
+
 module.exports = {
+  REQUEST_STATUSES,
+  MAX_PENDING_REQUESTS,
   MODULE_NAME,
   ROUTE_PREFIX,
   CORRECTION_TYPES,

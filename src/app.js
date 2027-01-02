@@ -7,7 +7,12 @@ const env = require('./config/env');
 const corsOptions = require('./config/cors');
 const helmetMiddleware = require('./config/helmet');
 const morganMiddleware = require('./config/morgan');
-const { createGlobalRateLimiter, createAuthRateLimiter } = require('./config/rate-limit');
+const {
+  createGlobalRateLimiter,
+  createAuthRateLimiter,
+  createForgotPasswordRateLimiter,
+  createResetPasswordRateLimiter,
+} = require('./config/rate-limit');
 const requestIdMiddleware = require('./common/middleware/request-id.middleware');
 const notFoundMiddleware = require('./common/middleware/not-found.middleware');
 const errorMiddleware = require('./common/middleware/error.middleware');
@@ -76,6 +81,8 @@ function createApp() {
     [`${env.apiPrefix}/auth/login`, `${env.apiPrefix}/auth/change-password`],
     createAuthRateLimiter()
   );
+  app.use(`${env.apiPrefix}/auth/forgot-password`, createForgotPasswordRateLimiter());
+  app.use(`${env.apiPrefix}/auth/reset-password`, createResetPasswordRateLimiter());
   app.use(env.apiPrefix, apiRouter);
   app.use(notFoundMiddleware);
   app.use(errorMiddleware);

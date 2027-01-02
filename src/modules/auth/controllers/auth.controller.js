@@ -1,4 +1,5 @@
 const authService = require('../services/auth.service');
+const passwordResetService = require('../services/password-reset.service');
 const authView = require('../views/auth.view');
 const authConstants = require('../constants/auth.constants');
 const asyncHandler = require('../../../common/utils/async-handler');
@@ -75,6 +76,23 @@ class AuthController {
 
     return success(res, {
       message: 'Password changed successfully. Please login again.',
+      data: null,
+    });
+  });
+
+  forgotPassword = asyncHandler(async (req, res) => {
+    success(res, {
+      message: 'If an account matches these details, a password reset link has been sent.',
+      data: null,
+    });
+    passwordResetService.requestReset(req.validated.body, this.getRequestMeta(req));
+  });
+
+  resetPassword = asyncHandler(async (req, res) => {
+    await passwordResetService.resetPassword(req.validated.body);
+
+    return success(res, {
+      message: 'Password reset successfully. Please login with your new password.',
       data: null,
     });
   });

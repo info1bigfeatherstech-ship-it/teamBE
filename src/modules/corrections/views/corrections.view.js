@@ -56,6 +56,34 @@ function many(records = []) {
   return records.map(one);
 }
 
+function request(record) {
+  if (!record) {
+    return null;
+  }
+  return {
+    id: record.id,
+    employeeId: record.employeeId,
+    shiftDate: formatDateOnly(record.shiftDate),
+    checkInAt: record.checkInAt,
+    checkOutAt: record.checkOutAt,
+    reason: record.reason,
+    status: record.status,
+    decisionNote: record.decisionNote,
+    decidedAt: record.decidedAt,
+    cancelledAt: record.cancelledAt,
+    correctionIds: record.correctionIds || [],
+    employee: employee(record.employee),
+    createdBy: person(record.createdBy),
+    decidedBy: person(record.decidedBy),
+    createdAt: record.createdAt,
+    updatedAt: record.updatedAt,
+  };
+}
+
+function requests(records = []) {
+  return records.map(request);
+}
+
 function status(payload) {
   return {
     module: payload.module,
@@ -66,5 +94,7 @@ function status(payload) {
 module.exports = {
   one,
   many,
+  request,
+  requests,
   status,
 };

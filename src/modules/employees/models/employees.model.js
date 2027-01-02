@@ -157,6 +157,17 @@ class EmployeesModel {
     }
   }
 
+  async findActiveByUserId(userId) {
+    try {
+      return await this.db.employee.findFirst({
+        where: { companyId: requireCompanyId(), userId, isActive: true },
+        include: employeeInclude(),
+      });
+    } catch (error) {
+      throw mapPrismaError(error, 'Failed to fetch employee');
+    }
+  }
+
   async findManagerLink(id) {
     try {
       return await this.db.employee.findFirst({

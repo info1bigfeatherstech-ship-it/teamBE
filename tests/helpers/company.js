@@ -141,6 +141,7 @@ async function createCompanyFixture(app) {
     for (const model of [
       'taskActivity', 'taskProof', 'taskComment', 'taskChecklistItem', 'taskAssignee', 'task',
       'taskProjectMember', 'taskProjectLead', 'taskProject',
+      'notification', 'correctionRequest',
       'punchCorrection', 'attendanceDay', 'holiday', 'leaveRequest', 'leaveBalance', 'punch',
       'employeeShiftAssignment', 'attendanceMonth',
     ]) {

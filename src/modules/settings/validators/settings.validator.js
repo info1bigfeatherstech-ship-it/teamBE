@@ -40,6 +40,7 @@ const updateSettingsSchema = z.object({
       attendanceBreakRule: z.enum(ATTENDANCE_BREAK_RULES).optional(),
       attendanceRepeatPunchMinutes: z.coerce.number().int().min(0).max(15).optional(),
       attendanceSinglePunchStatus: z.enum(ATTENDANCE_SINGLE_PUNCH_STATUSES).optional(),
+      attendanceSelfCheckInEnabled: z.boolean().optional(),
       leaveHalfDayEnabled: z.boolean().optional(),
       leaveShortEnabled: z.boolean().optional(),
       leaveHourlyEnabled: z.boolean().optional(),

@@ -6,15 +6,17 @@ const { connectDatabase, disconnectDatabase } = require('./config/database');
 const { connectRedis, disconnectRedis } = require('./config/redis');
 const { createSocketServer } = require('./config/socket');
 const { registerJobs } = require('./jobs');
+const passwordResetService = require('./modules/auth/services/password-reset.service');
 
 let httpServer = null;
 let io = null;
+let jobs = [];
 let shuttingDown = false;
 
 async function startServer() {
   await connectDatabase();
   await connectRedis();
-  registerJobs();
+  jobs = registerJobs();
 
   const app = createApp();
   httpServer = http.createServer(app);
@@ -47,15 +49,21 @@ async function shutdown(signal) {
   }, env.shutdownTimeoutMs);
 
   try {
+    jobs.forEach((timer) => clearInterval(timer));
+
+    // io.close also closes the attached HTTP server.
     if (io) {
-      await new Promise((resolve) => io.close(resolve));
+      await io.close();
     }
 
-    if (httpServer) {
+    if (httpServer?.listening) {
       await new Promise((resolve, reject) => {
         httpServer.close((error) => (error ? reject(error) : resolve()));
       });
     }
+
+    // Let queued password reset emails finish before the database closes.
+    await passwordResetService.flush();
 
     await disconnectRedis();
     await disconnectDatabase();

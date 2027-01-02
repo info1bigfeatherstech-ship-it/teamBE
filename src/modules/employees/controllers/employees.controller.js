@@ -1,4 +1,5 @@
 const employeesService = require('../services/employees.service');
+const employeeImportService = require('../services/employee-import.service');
 const employeesView = require('../views/employees.view');
 const asyncHandler = require('../../../common/utils/async-handler');
 const { success } = require('../../../common/utils/api-response');
@@ -36,6 +37,35 @@ class EmployeesController {
     return success(res, {
       message: 'Employee fetched successfully',
       data: employeesView.one(employee),
+    });
+  });
+
+  getMe = asyncHandler(async (req, res) => {
+    const employee = await employeesService.getOwnEmployee(req.user);
+    return success(res, {
+      message: 'Employee fetched successfully',
+      data: employeesView.one(employee),
+    });
+  });
+
+  importTemplate = asyncHandler(async (req, res) => {
+    const file = await employeeImportService.getTemplate(req.validated.query.format);
+    res.setHeader('Content-Type', file.contentType);
+    res.setHeader('Content-Disposition', `attachment; filename="${file.filename}"`);
+    res.setHeader('Cache-Control', 'no-store');
+    return res.status(HTTP_STATUS.OK).send(file.content);
+  });
+
+  importEmployees = asyncHandler(async (req, res) => {
+    const result = await employeeImportService.importEmployees(req.file, req.validated.query, req.user);
+    let message = 'Employees imported successfully';
+    if (result.dryRun) {
+      message = result.valid ? 'Import file is valid' : 'Import file has errors';
+    }
+    return success(res, {
+      statusCode: result.dryRun ? HTTP_STATUS.OK : HTTP_STATUS.CREATED,
+      message,
+      data: employeesView.importResult(result),
     });
   });
 

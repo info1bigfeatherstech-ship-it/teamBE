@@ -40,6 +40,14 @@ function blockers(payload) {
         employee: employee(row.employee),
       })),
     },
+    pendingCorrectionRequests: {
+      count: payload.pendingCorrectionRequests.count,
+      items: payload.pendingCorrectionRequests.items.map((row) => ({
+        id: row.id,
+        shiftDate: formatDateOnly(row.shiftDate),
+        employee: employee(row.employee),
+      })),
+    },
     inProgressDays: {
       count: payload.inProgressDays.count,
       items: payload.inProgressDays.items.map((row) => ({

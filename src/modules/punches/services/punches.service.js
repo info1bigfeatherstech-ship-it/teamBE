@@ -2,8 +2,24 @@ const { resolveTeamScope, scopeRecords } = require('../../../common/security/tea
 const punchesModel = require('../models/punches.model');
 const punchesConstants = require('../constants/punches.constants');
 const { officeDateOf, officeDayStart, officeDayEnd, parsePunchedAt } = require('../utils/punch-time');
-const { NotFoundError, ConflictError } = require('../../../common/errors/AppError');
+const { NotFoundError, ConflictError, ForbiddenError } = require('../../../common/errors/AppError');
 const { getPagination, getPaginationMeta } = require('../../../common/utils/pagination');
+const { publishAttendanceChanged } = require('../../attendance/utils/attendance-events');
+const { formatDateOnly } = require('../../shifts/utils/shift-time');
+const { selfPunchState } = require('../utils/self-punch');
+const logger = require('../../../config/logger');
+
+const DISABLED_MESSAGE = 'Self check-in is disabled for this company';
+
+function publishPunch(punch, actor) {
+  return publishAttendanceChanged({
+    companyId: punch.companyId,
+    employeeId: punch.employeeId,
+    shiftDate: punch.shiftDate,
+    actorUserId: actor?.id,
+    data: { reason: 'PUNCH', punchId: punch.id, source: punch.source },
+  });
+}
 
 class PunchesService {
   async getStatus() {
@@ -13,6 +29,13 @@ class PunchesService {
   async recordPunch(payload, actor, { allowTerminal = false } = {}) {
     if (payload.source === 'TERMINAL' && !allowTerminal) {
       throw new ConflictError('Terminal punches must come from an office machine adapter');
+    }
+
+    if (
+      payload.method === punchesConstants.SELF_PUNCH_METHOD ||
+      punchesConstants.SELF_PUNCH_SOURCES.includes(payload.source)
+    ) {
+      throw new ConflictError('Self check-in punches can only be recorded by the employee');
     }
 
     const punchedAt = parsePunchedAt(payload.punchedAt);
@@ -35,6 +58,30 @@ class PunchesService {
       recordedByUserId: actor?.id || null,
     });
 
+    const punch = this.unwrap(result);
+    await publishPunch(punch, actor);
+    return punch;
+  }
+
+  unwrap(result) {
+    if (result.status === 'self_disabled') {
+      throw new ForbiddenError(DISABLED_MESSAGE);
+    }
+    if (result.status === 'already_checked_in') {
+      throw new ConflictError('You have already checked in for this shift');
+    }
+    if (result.status === 'not_checked_in') {
+      throw new ConflictError('You must check in before checking out');
+    }
+    if (result.status === 'window_closed') {
+      throw new ConflictError(
+        `The check-out window for ${result.shiftDate} has closed. Submit a correction request instead`,
+        { shiftDate: result.shiftDate }
+      );
+    }
+    if (result.status === 'too_soon') {
+      throw new ConflictError('It is too soon after your last punch to check out', { availableAt: result.availableAt });
+    }
     if (result.status === 'employee_missing') {
       throw new NotFoundError('Employee not found');
     }
@@ -57,6 +104,63 @@ class PunchesService {
     return result.punch;
   }
 
+  async getOwnEmployee(user) {
+    const employee = await punchesModel.findEmployeeByUserId(user.id);
+    if (!employee) {
+      throw new NotFoundError('No employee record is linked to this login');
+    }
+    return employee;
+  }
+
+  async recordSelfPunch({ action, source }, actor) {
+    await this.getOwnEmployee(actor);
+    const result = await punchesModel.record({ selfAction: action, source, recordedByUserId: actor.id });
+    if (result.status === 'employee_missing') {
+      throw new NotFoundError('No employee record is linked to this login');
+    }
+    const punch = this.unwrap(result);
+    logger.info('Self punch recorded', { punchId: punch.id, employeeId: punch.employeeId, action, source });
+    await publishPunch(punch, actor);
+    return punch;
+  }
+
+  async getToday(user) {
+    const employee = await this.getOwnEmployee(user);
+    const now = new Date();
+    const today = await punchesModel.readToday(employee, now);
+    const current = selfPunchState(today.punches, today.repeatPunchMinutes);
+
+    let blockedReason = null;
+    if (!today.enabled) {
+      blockedReason = 'DISABLED';
+    } else if (!employee.isActive) {
+      blockedReason = 'EMPLOYEE_INACTIVE';
+    } else if (!today.shiftDate) {
+      blockedReason = 'NO_SHIFT';
+    } else if (today.shiftDate < formatDateOnly(employee.dateOfJoining)) {
+      blockedReason = 'BEFORE_JOINING';
+    } else if (today.monthClosed) {
+      blockedReason = 'MONTH_CLOSED';
+    }
+
+    return {
+      ...current,
+      enabled: today.enabled,
+      serverTime: now,
+      shiftDate: today.shiftDate,
+      shift: today.shift,
+      punches: today.punches,
+      blockedReason,
+      nextAction: blockedReason ? null : current.nextAction,
+      checkOutAvailableAt: blockedReason ? null : current.checkOutAvailableAt,
+    };
+  }
+
+  async listOwn(user, query = {}) {
+    const employee = await this.getOwnEmployee(user);
+    return this.list({ ...query, employeeId: employee.id, employeeCode: undefined });
+  }
+
   async getPunchById(id, actor) {
     const punch = await punchesModel.findById(id, await resolveTeamScope(actor));
     if (!punch) {
@@ -66,7 +170,10 @@ class PunchesService {
   }
 
   async listPunches(query = {}, actor) {
-    const scope = await resolveTeamScope(actor);
+    return this.list(query, await resolveTeamScope(actor));
+  }
+
+  async list(query = {}, scope) {
     const pagination = getPagination(query);
     const where = {};
 
